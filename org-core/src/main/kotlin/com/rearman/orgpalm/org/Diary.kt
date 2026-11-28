@@ -9,16 +9,16 @@ import java.time.temporal.ChronoUnit
 // diary-date, and diary-float, w/ their dates in the american order (month, day, year) of
 // calendar-date-style's default, and org-anniversary, w/ its date in the iso order (year, month, day).
 // parse() gives null for any other sexp, which shows on no date. [entry] is the diary text after the
-// sexp of a sexp line, & null for a sexp timestamp; [count] gives the number that an anniversary or a
-// cyclic sexp formats into it.
-class DiarySexp private constructor(
-	private val test: (LocalDate) -> Boolean,
-	private val count: ((LocalDate) -> Int)? = null,
-	val entry: String? = null,
-) {
-	fun matches(date: LocalDate): Boolean = test(date)
+// sexp of a sexp line, & null for a sexp timestamp.
+// Modeled as a sealed data-class hierarchy so Entry's value equality (equals/hashCode) works.
+sealed class DiarySexp {
+	abstract val entry: String?
 
-	internal fun withEntry(text: String): DiarySexp = DiarySexp(test, count, text)
+	abstract fun matches(date: LocalDate): Boolean
+
+	protected open fun count(date: LocalDate): Int? = null
+
+	internal abstract fun withEntry(text: String): DiarySexp
 
 	// The text Org's agenda shows for a sexp line on [date], as diary-sexp-entry gives it: the entry,
 	// w/ an anniversary's years or a cyclic sexp's count formatted in, & as written for any other form.
@@ -27,31 +27,102 @@ class DiarySexp private constructor(
 	// at "; " into rows of their own; the app shows it whole.
 	fun text(date: LocalDate): String? {
 		val e = entry?.takeIf { it.isNotBlank() } ?: return null
-		if (!test(date)) return null
-		val n = count?.invoke(date) ?: return e
+		if (!matches(date)) return null
+		val n = count(date) ?: return e
 		return format(e, n)
 	}
 
-	// The dates from [from] to [to] on which the sexp applies, as Org's agenda evaluates it once per
-	// day. Limit: one test per day of the window, cheap for an agenda span; a wide window over many
-	// sexps would want a closed form per kind.
-	fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
+	// The dates from [from] to [to] on which the sexp applies.
+	open fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
 		val out = ArrayList<LocalDate>()
 		var d = from
 		while (!d.isAfter(to)) {
-			if (test(d)) out.add(d)
+			if (matches(d)) out.add(d)
 			d = d.plusDays(1)
 		}
 		return out
 	}
 
 	// One argument: a number, t (every value), nil, a quoted list of numbers, or aught else (a mark).
-	private sealed interface Arg {
+	internal sealed interface Arg {
 		data class Num(val n: Int) : Arg
 		data class Nums(val ns: Set<Int>) : Arg
 		data object All : Arg
 		data object Nil : Arg
 		data object Other : Arg
+	}
+
+	internal data class DateMatch(val m: Arg, val d: Arg, val y: Arg, override val entry: String? = null) : DiarySexp() {
+		override fun matches(date: LocalDate): Boolean =
+			accepts(m, date.monthValue) == true && accepts(d, date.dayOfMonth) == true && accepts(y, date.year) == true
+
+		override fun withEntry(text: String): DiarySexp = copy(entry = text)
+	}
+
+	internal data class Block(val from: LocalDate, val to: LocalDate, override val entry: String? = null) : DiarySexp() {
+		override fun matches(date: LocalDate): Boolean = !date.isBefore(from) && !date.isAfter(to)
+
+		override fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
+			val start = maxOf(this.from, from)
+			val end = minOf(this.to, to)
+			if (start.isAfter(end)) return emptyList()
+			val out = ArrayList<LocalDate>()
+			var d = start
+			while (!d.isAfter(end)) {
+				out.add(d)
+				d = d.plusDays(1)
+			}
+			return out
+		}
+
+		override fun withEntry(text: String): DiarySexp = copy(entry = text)
+	}
+
+	internal data class Anniversary(val mm: Int, val dd: Int, val yy: Int?, override val entry: String? = null) : DiarySexp() {
+		override fun count(date: LocalDate): Int = if (yy == null) 100 else date.year - yy
+
+		override fun matches(date: LocalDate): Boolean {
+			// The anniversary of February 29 is March 1 in a common year.
+			val leapDay = mm == 2 && dd == 29 && !date.isLeapYear
+			return count(date) > 0 && date.monthValue == (if (leapDay) 3 else mm) && date.dayOfMonth == (if (leapDay) 1 else dd)
+		}
+
+		override fun withEntry(text: String): DiarySexp = copy(entry = text)
+	}
+
+	internal data class Cyclic(val start: LocalDate, val step: Long, override val entry: String? = null) : DiarySexp() {
+		override fun count(date: LocalDate): Int = (ChronoUnit.DAYS.between(start, date) / step).toInt()
+
+		override fun matches(date: LocalDate): Boolean {
+			val diff = ChronoUnit.DAYS.between(start, date)
+			return diff >= 0 && diff % step == 0L
+		}
+
+		override fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
+			if (to.isBefore(from) || to.isBefore(start)) return emptyList()
+			val first = if (from.isAfter(start)) Math.floorDiv(ChronoUnit.DAYS.between(start, from) + step - 1, step) else 0L
+			val out = ArrayList<LocalDate>()
+			var d = start.plusDays(first * step)
+			while (!d.isAfter(to)) {
+				out.add(d)
+				d = d.plusDays(step)
+			}
+			return out
+		}
+
+		override fun withEntry(text: String): DiarySexp = copy(entry = text)
+	}
+
+	internal data class FloatMatch(
+		val month: Arg,
+		val dayName: Int,
+		val n: Int,
+		val day: Int?,
+		override val entry: String? = null,
+	) : DiarySexp() {
+		override fun matches(date: LocalDate): Boolean = weekdayOf(date) == dayName && floats(month, dayName, n, day, date)
+
+		override fun withEntry(text: String): DiarySexp = copy(entry = text)
 	}
 
 	companion object {
@@ -61,6 +132,9 @@ class DiarySexp private constructor(
 		// A diary sexp line, as org-agenda-get-sexps finds it: "%%(" at the start of the line, after an
 		// optional "&".
 		private val LINE = Regex("""&?%%\(.*""", RegexOption.DOT_MATCHES_ALL)
+
+		// Bound diary-float's n and base day so malformed sexps cannot overflow or stall.
+		private const val MAX_FLOAT_N = 53
 
 		// The sexp of a diary sexp line w/o its outer parentheses, up to the parenthesis that closes it,
 		// & the diary text after it w/o its outer blanks, or null for any other line or a sexp left open.
@@ -102,8 +176,10 @@ class DiarySexp private constructor(
 		}
 
 		// diary-ordinal-suffix: "th" for 11 to 13 & for a last digit past 3, else st, nd, rd, or th.
-		private fun ordinalSuffix(n: Int): String =
-			if (n % 100 in 11..13 || n % 10 > 3) "th" else listOf("th", "st", "nd", "rd")[n % 10]
+		private fun ordinalSuffix(n: Int): String {
+			val abs = kotlin.math.abs(n)
+			return if (abs % 100 in 11..13 || abs % 10 > 3) "th" else listOf("th", "st", "nd", "rd")[abs % 10]
+		}
 
 		private val TOKEN = Regex(""""[^"]*"|'\([^()]*\)|[^\s()"']+""")
 		private val INT = Regex("""-?\d+""")
@@ -120,7 +196,7 @@ class DiarySexp private constructor(
 		}
 
 		// A value test of diary-date and diary-float: a number, a list, or t.
-		private fun accepts(a: Arg, value: Int): Boolean? = when (a) {
+		internal fun accepts(a: Arg, value: Int): Boolean? = when (a) {
 			is Arg.Num -> a.n == value
 			is Arg.Nums -> value in a.ns
 			Arg.All -> true
@@ -132,7 +208,7 @@ class DiarySexp private constructor(
 		private fun date(m: Int, d: Int, y: Int): LocalDate = LocalDate.of(y, m, 1).plusDays((d - 1).toLong())
 
 		// Sunday 0 to Saturday 6, as calendar-day-of-week counts.
-		private fun weekdayOf(d: LocalDate): Int = d.dayOfWeek.value % 7
+		internal fun weekdayOf(d: LocalDate): Int = d.dayOfWeek.value % 7
 
 		// The [n]th day named [dayName] on or after [base] (n > 0), or on or before it (n < 0), as
 		// calendar-nth-named-absday finds it.
@@ -156,38 +232,30 @@ class DiarySexp private constructor(
 					"diary-date" -> if (!fits(a, 3, 1)) null else {
 						val (m, d, y) = a
 						if (listOf(m, d, y).any { accepts(it, 1) == null }) null
-						else DiarySexp({ t -> accepts(m, t.monthValue) == true && accepts(d, t.dayOfMonth) == true && accepts(y, t.year) == true })
+						else DateMatch(m, d, y)
 					}
 					"diary-block" -> {
 						val n = a.take(6).map { num(it) }
 						if (!fits(a, 6, 1) || n.any { it == null }) null else {
-							val from = date(n[0]!!, n[1]!!, n[2]!!)
-							val to = date(n[3]!!, n[4]!!, n[5]!!)
-							DiarySexp({ t -> !t.isBefore(from) && !t.isAfter(to) })
+							Block(date(n[0]!!, n[1]!!, n[2]!!), date(n[3]!!, n[4]!!, n[5]!!))
 						}
 					}
 					"diary-anniversary" -> {
 						val mm = num(a.getOrNull(0))
 						val dd = num(a.getOrNull(1))
-						if (!fits(a, 2, 2) || mm == null || dd == null) null else anniversary(mm, dd, num(a.getOrNull(2)))
+						if (!fits(a, 2, 2) || mm == null || dd == null) null else Anniversary(mm, dd, num(a.getOrNull(2)))
 					}
 					// org-anniversary binds calendar-date-style to iso & calls diary-anniversary.
 					"org-anniversary" -> {
 						val yy = num(a.getOrNull(0))
 						val mm = num(a.getOrNull(1))
 						val dd = num(a.getOrNull(2))
-						if (!fits(a, 3, 1) || yy == null || mm == null || dd == null) null else anniversary(mm, dd, yy)
+						if (!fits(a, 3, 1) || yy == null || mm == null || dd == null) null else Anniversary(mm, dd, yy)
 					}
 					"diary-cyclic" -> {
 						val n = a.take(4).map { num(it) }
 						if (!fits(a, 4, 1) || n.any { it == null } || n[0]!! <= 0) null else {
-							val start = date(n[1]!!, n[2]!!, n[3]!!)
-							val step = n[0]!!.toLong()
-							// The count is the cycles since the start, 0 on the start, as diary-cyclic formats it.
-							DiarySexp({ t ->
-								val diff = ChronoUnit.DAYS.between(start, t)
-								diff >= 0 && diff % step == 0L
-							}, { t -> (ChronoUnit.DAYS.between(start, t) / step).toInt() })
+							Cyclic(date(n[1]!!, n[2]!!, n[3]!!), n[0]!!.toLong())
 						}
 					}
 					"diary-float" -> {
@@ -195,8 +263,10 @@ class DiarySexp private constructor(
 						val dayName = num(a.getOrNull(1))
 						val n = num(a.getOrNull(2))
 						val day = num(a.getOrNull(3))
-						if (!fits(a, 3, 2) || month == null || accepts(month, 1) == null || dayName == null || dayName !in 0..6 || n == null || n == 0) null
-						else DiarySexp({ t -> weekdayOf(t) == dayName && floats(month, dayName, n, day, t) })
+						val okN = n != null && n != 0 && n in -MAX_FLOAT_N..MAX_FLOAT_N
+						val okDay = day == null || day in 1..31
+						if (!fits(a, 3, 2) || month == null || accepts(month, 1) == null || dayName == null || dayName !in 0..6 || !okN || !okDay) null
+						else FloatMatch(month, dayName, n!!, day)
 					}
 					else -> null
 				}
@@ -205,23 +275,11 @@ class DiarySexp private constructor(
 			}
 		}
 
-		// diary-anniversary of month [mm], day [dd], & year [yy]: each date after that year (in every year
-		// w/o one) whose month & day match.
-		// The count is the years since, 100 w/o a year, as diary-anniversary formats it.
-		private fun anniversary(mm: Int, dd: Int, yy: Int?): DiarySexp {
-			val years = { t: LocalDate -> if (yy == null) 100 else t.year - yy }
-			return DiarySexp({ t ->
-				// The anniversary of February 29 is March 1 in a common year.
-				val leapDay = mm == 2 && dd == 29 && !t.isLeapYear
-				years(t) > 0 && t.monthValue == (if (leapDay) 3 else mm) && t.dayOfMonth == (if (leapDay) 1 else dd)
-			}, years)
-		}
-
 		// diary-float on [t]: some month of [month] near t whose base date (DAY, else the first of the
 		// month for n > 0 and its last day for n < 0) has t as its nth [dayName]. The base months
 		// searched reach |n| weeks and two months each way, past any base date that could reach t.
-		private fun floats(month: Arg, dayName: Int, n: Int, day: Int?, t: LocalDate): Boolean {
-			val reach = Math.abs(n) / 4 + 2L
+		internal fun floats(month: Arg, dayName: Int, n: Int, day: Int?, t: LocalDate): Boolean {
+			val reach = kotlin.math.abs(n).toLong() / 4L + 2L
 			val first = t.withDayOfMonth(1)
 			for (k in -reach..reach) {
 				val m = first.plusMonths(k)

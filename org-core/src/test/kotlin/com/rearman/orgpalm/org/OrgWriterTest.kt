@@ -134,10 +134,11 @@ class OrgWriterTest {
 	@Test
 	fun priorityRemoval() = update("priority-remove", "todo.org", Fixtures.VFD, FieldChange.Priority(null))
 
-	@Test(expected = IllegalArgumentException::class)
+	@Test
 	fun priorityOutsideTheRangeIsRefused() {
 		val text = Fixtures.text("todo.org")
-		writer.apply(text, Edit.Update(Fixtures.anchor(text, Fixtures.VFD), listOf(FieldChange.Priority("D"))))
+		val result = writer.apply(text, Edit.Update(Fixtures.anchor(text, Fixtures.VFD), listOf(FieldChange.Priority("D"))))
+		assertTrue(result is WriteResult.Blocked)
 	}
 
 	// org-tags-column -77, Org's own value: the tags end at column 77.
@@ -315,9 +316,11 @@ class OrgWriterTest {
 		assertTrue(markDone(hourly("<2026-11-23 Mon 09:00 +4h>")).contains("SCHEDULED: <2026-11-23 Mon 13:00 +4h>"))
 	}
 
-	@Test(expected = IllegalArgumentException::class)
+	@Test
 	fun hourlyRepeatWithoutATimeIsRefused() {
-		markDone(hourly("<2026-11-23 Mon +4h>"))
+		val text = hourly("<2026-11-23 Mon +4h>")
+		val result = writer.apply(text, Edit.Update(Fixtures.anchor(text, "h"), listOf(FieldChange.State("DONE"))))
+		assertTrue(result is WriteResult.Blocked)
 	}
 
 	@Test
@@ -418,10 +421,11 @@ class OrgWriterTest {
 		Edit.Refile(Fixtures.headingAnchor(it, "** TODO Oil change on C3"), Fixtures.headingAnchor(it, "** Condenser retrofit"))
 	}
 
-	@Test(expected = IllegalArgumentException::class)
+	@Test
 	fun refileIntoItsOwnSubtreeIsRefused() {
 		val text = Fixtures.text("outline.org")
-		writer.apply(text, Edit.Refile(Fixtures.headingAnchor(text, "* Compressors"), Fixtures.headingAnchor(text, "*** Drain the separator")))
+		val result = writer.apply(text, Edit.Refile(Fixtures.headingAnchor(text, "* Compressors"), Fixtures.headingAnchor(text, "*** Drain the separator")))
+		assertTrue(result is WriteResult.Blocked)
 	}
 
 	// Across files: the target is written first, then the source, each matching Org's org-refile.
@@ -471,5 +475,41 @@ class OrgWriterTest {
 		val noteRepeat = OrgSettings.STARTING.copy(logRepeat = LogMode.NOTE)
 		val repeating = OrgFile.parse("", text, noteRepeat)
 		assertEquals(true, Fixtures.writer(noteRepeat).asksNote(repeating, repeating.document.headings[2], "DONE"))
+	}
+
+	@Test
+	fun refileFromMixedEolIntoCrlfDoesNotDoubleCr() {
+		val source = "* A\r\nbody\n* B\r\n"
+		val target = "* Target\r\n"
+		val subtree = writer.subtree(source, Fixtures.headingAnchor(source, "* A"))!!
+		val out = written(writer.refileIn(target, Fixtures.headingAnchor(target, "* Target"), subtree))!!
+		assertTrue(!out.contains("\r\r\n"))
+	}
+
+	@Test
+	fun setTimestampsPreservesNonEventLeadingStamps() {
+		val text = "* Habit\n<2026-11-23 Mon .+1d/3d>\nNotes.\n"
+		val anchor = OrgFile.parse("", text).entries.single().anchor
+		val out = written(writer.apply(text, Edit.Update(anchor, listOf(FieldChange.Timestamps(listOf(ts("<2026-11-25 Wed>")))))))!!
+		assertEquals("* Habit\n<2026-11-25 Wed>\n<2026-11-23 Mon .+1d/3d>\nNotes.\n", out)
+	}
+
+	@Test
+	fun deleteWithSubtreeTextRefusesConcurrentlyModifiedChild() {
+		val text = "* Parent\n** Child\n"
+		val file = OrgFile.parse("", text)
+		val h = file.document.headings.first()
+		val edit = Edit.Delete(Anchor.of(file, h), Anchor.subtreeText(file.document, h))
+		val modified = "* Parent\n** Child edited in Emacs\n"
+		assertEquals(WriteResult.Conflict, writer.apply(modified, edit))
+		assertEquals("", written(writer.apply(text, edit)))
+	}
+
+	@Test
+	fun deleteOrphanKeyPlusRemovesPropertyAndEmptyDrawer() {
+		val text = "* Task\n:PROPERTIES:\n:FOO+: bar\n:END:\n"
+		val anchor = OrgFile.parse("", text).entries.single().anchor
+		val out = written(writer.apply(text, Edit.Update(anchor, listOf(FieldChange.Property("FOO", null)))))!!
+		assertEquals("* Task\n", out)
 	}
 }

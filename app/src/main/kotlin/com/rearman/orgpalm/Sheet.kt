@@ -43,7 +43,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.net.Uri
-import android.provider.DocumentsContract
 import com.rearman.orgpalm.org.Edit
 import com.rearman.orgpalm.org.Entry
 import com.rearman.orgpalm.org.FieldChange
@@ -63,8 +62,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 
-// A place in the files: a file, & a heading of it by its anchor, or its top level for none.
-data class Place(val file: OrgFile, val heading: Entry?)
+// A place in the files: its document URI, the file as read, & a heading of it by its anchor, or its
+// top level for none.
+data class Place(val uri: Uri, val file: OrgFile, val heading: Entry?)
 
 // The form's fields (DESIGN.md section 2, Bottom sheet), seeded from [entry], or blank for a new one.
 // The event fields hold the leading stamp lines (Entry.event); [event] says whether the form shows
@@ -136,11 +136,12 @@ private val STAMP_TIME = DateTimeFormatter.ofPattern("HH:mm")
 @Composable
 fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> Unit) {
 	var editing by remember { mutableStateOf(subject) }
-	val original = subject?.heading
-	val form = remember(subject) { Form(original) }
+	var original by remember { mutableStateOf(subject?.heading) }
+	var form by remember(subject) { mutableStateOf(Form(subject?.heading)) }
 	var place by remember { mutableStateOf(target) }
 	var picking by remember { mutableStateOf(subject == null && target == null) }
 	var refiling by remember { mutableStateOf(false) }
+	var saving by remember { mutableStateOf(false) }
 	var message by remember { mutableStateOf<String?>(if (subject == null && target == null) "The capture target is missing; pick a place." else null) }
 	var conflict by remember { mutableStateOf(false) }
 	val scope = rememberCoroutineScope()
@@ -157,7 +158,10 @@ fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> 
 			}
 			Saved.Locked -> {
 				message = "A date field is locked; the form shows the file as it now stands."
-				editing = editing?.let { fresh(model, it) }
+				val refreshed = editing?.let { fresh(model, it) }
+				editing = refreshed
+				original = refreshed?.heading
+				form = Form(refreshed?.heading)
 			}
 			is Saved.Blocked -> message = "Blocked by ${result.reason}"
 			Saved.CopyLeft -> message = "The source changed after the copy; the entry now stands in both files."
@@ -172,7 +176,7 @@ fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> 
 				Choice("State", form.state, keywords?.all ?: emptyList()) { form.state = it }
 				Choice("Priority", form.priority, priorities?.values ?: emptyList()) { form.priority = it }
 			}
-			val asks = editing?.let { e -> e.heading?.let { model.asksNote(e.file, it, form.state) } } == true
+			val asks = remember(editing, form.state) { editing?.let { e -> e.heading?.let { model.asksNote(e.file, it, form.state) } } == true }
 			if (asks) OutlinedTextField(form.note, { form.note = it }, Modifier.fillMaxWidth(), label = { Text("Note") })
 			StampRow("Scheduled", form.scheduled, original?.scheduledLocked == true) { form.scheduled = it }
 			StampRow("Deadline", form.deadline, original?.deadlineLocked == true) { form.deadline = it }
@@ -188,31 +192,67 @@ fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> 
 			val at = editing ?: place
 			Row(verticalAlignment = Alignment.CenterVertically) {
 				Text(at?.let { where(it) } ?: "No place", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-				TextButton(onClick = { if (subject == null) picking = true else refiling = true }) { Text(if (subject == null) "Place" else "Refile") }
+				val canRefile = subject != null && editing?.heading != null
+				TextButton(
+					onClick = { if (subject == null) picking = true else if (canRefile) refiling = true },
+					enabled = !saving && (subject == null || canRefile),
+				) { Text(if (subject == null) "Place" else "Refile") }
 			}
 			message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 			Row(Modifier.padding(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-				Button(onClick = {
-					scope.launch {
+				Button(
+					enabled = !saving,
+					onClick = {
 						val e = editing
 						val p = place
 						when {
-							e?.heading != null -> show(model.save(e.file, Edit.Update(e.heading.anchor, form.changes(original))))
-							p != null -> show(model.capture(p.file, p.heading?.anchor, form.captureChanges(LocalDateTime.now())))
+							e?.heading != null -> {
+								saving = true
+								scope.launch {
+									try {
+										show(model.save(e.uri, Edit.Update(e.heading.anchor, form.changes(original))))
+									} finally {
+										saving = false
+									}
+								}
+							}
+							p != null -> {
+								saving = true
+								scope.launch {
+									try {
+										show(model.capture(p.uri, p.heading?.anchor, form.captureChanges(LocalDateTime.now())))
+									} finally {
+										saving = false
+									}
+								}
+							}
 							else -> message = "Pick a place first."
 						}
-					}
-				}) { Text("Save") }
+					},
+				) { Text("Save") }
 				if (conflict) {
-					OutlinedButton(onClick = {
-						val again = editing?.let { relocate(model, it) }
-						if (again == null) message = "The heading is gone or has a twin; edit it in Emacs." else {
-							editing = again
-							scope.launch { show(model.save(again.file, Edit.Update(again.heading!!.anchor, form.changes(original)))) }
-						}
-					}) { Text("Retry") }
+					OutlinedButton(
+						enabled = !saving,
+						onClick = {
+							val again = editing?.let { relocate(model, it) }
+							val heading = again?.heading
+							if (again == null || heading == null) {
+								message = "The heading is gone or has a twin; edit it in Emacs."
+							} else {
+								editing = again
+								saving = true
+								scope.launch {
+									try {
+										show(model.save(again.uri, Edit.Update(heading.anchor, form.changes(original))))
+									} finally {
+										saving = false
+									}
+								}
+							}
+						},
+					) { Text("Retry") }
 				}
-				TextButton(onClick = onClose) { Text("Cancel") }
+				TextButton(onClick = onClose, enabled = !saving) { Text("Cancel") }
 			}
 		}
 	}
@@ -228,7 +268,15 @@ fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> 
 		PlacePicker(model, onCreate = false, onDismiss = { refiling = false }) { to ->
 			refiling = false
 			val e = editing ?: return@PlacePicker
-			scope.launch { show(model.refile(e.file, e.heading!!.anchor, to.file, to.heading?.anchor)) }
+			val heading = e.heading ?: return@PlacePicker
+			saving = true
+			scope.launch {
+				try {
+					show(model.refile(e.uri, heading.anchor, to.uri, to.heading?.anchor))
+				} finally {
+					saving = false
+				}
+			}
 		}
 	}
 }
@@ -237,22 +285,25 @@ fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> 
 private fun where(p: Place): String =
 	listOf(p.file.path).plus(p.heading?.let { it.outlinePath + it.title } ?: emptyList()).joinToString(" / ")
 
-// [place] as the last walk read it: its file anew, & the entry at the same anchor line.
+// [place] as the last walk read it: its file anew by URI, & the entry at the same anchor line (or
+// matching heading line if it shifted).
 private fun fresh(model: AppModel, place: Place): Place? {
-	val uri = model.uri(place.file) ?: return null
-	val file = model.current(uri) ?: return null
-	val line = place.heading?.anchor?.lineIndex
-	return Place(file, file.entries.firstOrNull { it.anchor.lineIndex == line })
+	val file = model.current(place.uri) ?: return null
+	val anchor = place.heading?.anchor
+	val match = anchor?.let { a ->
+		file.entries.firstOrNull { it.anchor.lineIndex == a.lineIndex }
+			?: file.entries.filter { it.anchor.headingLine == a.headingLine }.singleOrNull()
+	}
+	return Place(place.uri, file, match)
 }
 
 // The edited heading in the file as the last walk read it, found by its heading line alone, for a
 // retry after a conflict; null when no heading or several have that line.
 private fun relocate(model: AppModel, place: Place): Place? {
-	val uri = model.uri(place.file) ?: model.loaded.value.firstOrNull { it.file.path == place.file.path }?.uri ?: return null
-	val file = model.current(uri) ?: return null
+	val file = model.current(place.uri) ?: return null
 	val line = place.heading?.anchor?.headingLine ?: return null
 	val match = file.entries.filter { it.anchor.headingLine == line }.singleOrNull() ?: return null
-	return Place(file, match)
+	return Place(place.uri, file, match)
 }
 
 // A value picked from [options], or none.
@@ -420,22 +471,41 @@ private val WEEK = listOf(DayOfWeek.SUNDAY) + DayOfWeek.entries.filter { it != D
 @Composable
 fun PlacePicker(model: AppModel, onCreate: Boolean, onDismiss: () -> Unit, onPick: (Place) -> Unit) {
 	val loaded by model.loaded.collectAsStateWithLifecycle()
-	val target = model.captureTarget.value
+	val target by model.captureTarget.collectAsStateWithLifecycle()
+	val folders by model.folders.collectAsStateWithLifecycle()
 	val scope = rememberCoroutineScope()
+	var creating by remember { mutableStateOf(false) }
+	var createError by remember { mutableStateOf<String?>(null) }
 	AlertDialog(
 		onDismissRequest = onDismiss,
 		confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
 		title = { Text("Pick a place") },
 		text = {
 			Column {
-				if (onCreate && loaded.none { it.file.path == target.file }) {
-					for (folder in model.folders.value) {
-						TextButton(onClick = { scope.launch { model.createFile(folder, target.file.substringAfterLast('/')) } }) {
-							Text("Create ${target.file} in ${DocumentsContract.getTreeDocumentId(Uri.parse(folder.uri))}")
+				createError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+				val fileName = target?.file
+				if (onCreate && fileName != null && '/' !in fileName && loaded.none { it.file.path == fileName }) {
+					for (folder in folders.orEmpty()) {
+						TextButton(
+							enabled = !creating,
+							onClick = {
+								creating = true
+								createError = null
+								scope.launch {
+									try {
+										val res = model.createFile(folder, fileName)
+										if (res is Saved.Failed) createError = res.message
+									} finally {
+										creating = false
+									}
+								}
+							},
+						) {
+							Text("Create $fileName in ${folder.displayName()}")
 						}
 					}
 				}
-				OutlineTree(loaded.map { it.file }, Modifier.heightIn(max = 480.dp), { onPick(Place(it, null)) }) { file, e -> onPick(Place(file, e)) }
+				OutlineTree(loaded, Modifier.heightIn(max = 480.dp), { onPick(Place(it.uri, it.file, null)) }) { item, e -> onPick(Place(item.uri, item.file, e)) }
 			}
 		},
 	)
@@ -443,11 +513,11 @@ fun PlacePicker(model: AppModel, onCreate: Boolean, onDismiss: () -> Unit, onPic
 
 // The capture target as the last walk found it, or null when its file or heading is missing.
 fun findTarget(model: AppModel): Place? {
-	val t = model.captureTarget.value
-	val file = model.loaded.value.firstOrNull { it.file.path == t.file }?.file ?: return null
-	if (t.heading.isEmpty()) return Place(file, null)
-	val e = file.entries.firstOrNull { it.outlinePath + it.title == t.heading } ?: return null
-	return Place(file, e)
+	val t = model.captureTarget.value ?: return null
+	val item = model.loaded.value.firstOrNull { it.file.path == t.file } ?: return null
+	if (t.heading.isEmpty()) return Place(item.uri, item.file, null)
+	val e = item.file.entries.firstOrNull { it.outlinePath + it.title == t.heading } ?: return null
+	return Place(item.uri, item.file, e)
 }
 
 // The outline path & title of a place's heading, as CaptureTarget stores it; none for the top level.

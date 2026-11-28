@@ -29,11 +29,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -105,8 +108,7 @@ private val DAY_SHORT = DateTimeFormatter.ofPattern("EEE d")
 // The bar that steps the date, which the top bar holds: the arrows close about the title, & Today
 // after them, shown only while today is out of view.
 @Composable
-fun DateBar(level: Level, focus: LocalDate, onFocus: (LocalDate) -> Unit) {
-	val today = LocalDate.now()
+fun DateBar(level: Level, focus: LocalDate, today: LocalDate, onFocus: (LocalDate) -> Unit) {
 	Row(verticalAlignment = Alignment.CenterVertically) {
 		Arrow("<") { onFocus(step(level, focus, -1)) }
 		Text(
@@ -147,20 +149,32 @@ fun Timeline(
 	onLevel: (Level) -> Unit,
 	focus: LocalDate,
 	onFocus: (LocalDate) -> Unit,
+	today: LocalDate,
 	onOpen: (AgendaRow) -> Unit,
 	onShow: (AgendaRow) -> Unit,
 ) {
-	val today = LocalDate.now()
+	val currentLevel by rememberUpdatedState(level)
+	val currentFocus by rememberUpdatedState(focus)
+	val currentOnLevel by rememberUpdatedState(onLevel)
+	val currentOnFocus by rememberUpdatedState(onFocus)
 	Column(Modifier.fillMaxSize()) {
 		val levels = Level.entries
 		Box(
-			Modifier.weight(1f).fillMaxWidth().pinch(level, {
-				if (level.ordinal < levels.size - 1) onLevel(levels[level.ordinal + 1])
-			}, {
-				if (level.ordinal > 0) onLevel(levels[level.ordinal - 1])
-			}).then(
+			Modifier.weight(1f).fillMaxWidth().pinch(
+				closer = {
+					val lv = currentLevel
+					if (lv.ordinal < levels.size - 1) currentOnLevel(levels[lv.ordinal + 1])
+				},
+				wider = {
+					val lv = currentLevel
+					if (lv.ordinal > 0) currentOnLevel(levels[lv.ordinal - 1])
+				},
+			).then(
 				if (level == Level.AGENDA) Modifier
-				else Modifier.swipe(level to focus, { onFocus(step(level, focus, -1)) }, { onFocus(step(level, focus, 1)) }),
+				else Modifier.swipe(
+					back = { currentOnFocus(step(currentLevel, currentFocus, -1)) },
+					ahead = { currentOnFocus(step(currentLevel, currentFocus, 1)) },
+				),
 			),
 		) {
 			when (level) {
@@ -204,10 +218,9 @@ private fun title(level: Level, d: LocalDate): String = when (level) {
 	Level.MONTH -> TITLE_MONTH.format(d)
 }
 
-// Two fingers that close past PINCH_IN call [closer], or open past PINCH_OUT call [wider]. The
-// events are seen ere the children see them, & a two-finger move is consumed, so a list or grid
-// below does not scroll w/ it; one finger passes through.
-private fun Modifier.pinch(key: Any, closer: () -> Unit, wider: () -> Unit): Modifier = pointerInput(key) {
+// Two fingers that close past PINCH_IN call [closer], or open past PINCH_OUT call [wider]. Keyed on
+// Unit so a level change never restarts pointerInput mid-gesture.
+private fun Modifier.pinch(closer: () -> Unit, wider: () -> Unit): Modifier = pointerInput(Unit) {
 	awaitEachGesture {
 		var scale = 1f
 		var fired = false
@@ -229,9 +242,8 @@ private fun Modifier.pinch(key: Any, closer: () -> Unit, wider: () -> Unit): Mod
 }
 
 // One finger that ends a horizontal drag more than SWIPE to the right calls [back], or to the left
-// calls [ahead]. The children see the events first, so a vertical scroll below keeps its own drags,
-// & a pinch, which consumes the events, cancels the drag.
-private fun Modifier.swipe(key: Any, back: () -> Unit, ahead: () -> Unit): Modifier = pointerInput(key) {
+// calls [ahead]. Keyed on Unit so focus updates never cancel an ongoing gesture.
+private fun Modifier.swipe(back: () -> Unit, ahead: () -> Unit): Modifier = pointerInput(Unit) {
 	var dx = 0f
 	detectHorizontalDragGestures(
 		onDragStart = { dx = 0f },
@@ -286,12 +298,12 @@ private fun CalendarGrid(days: List<AgendaDay>, today: LocalDate, showDayNames: 
 						drawLine(line, Offset(0f, 0f), Offset(0f, size.height))
 					},
 				) {
-					val timed = day.rows.filter { it.time != null }
-					val lanes = lanes(timed)
+					val timed = remember(day) { day.rows.filter { it.time != null } }
+					val lanes = remember(timed) { CalendarLayout.timedLanes(timed) }
 					val count = (lanes.maxOrNull() ?: 0) + 1
 					timed.forEachIndexed { i, row ->
 						val from = row.time!!.toSecondOfDay() / 60
-						val to = minutesEnd(row)
+						val to = CalendarLayout.minutesEnd(row)
 						Box(
 							Modifier
 								.offset(x = maxWidth * lanes[i] / count, y = HOUR * from / 60)
@@ -325,8 +337,8 @@ private fun untimed(row: AgendaRow): Boolean = row.time == null && !row.early
 // spans at once crowd out the lists.
 @Composable
 private fun WeekBand(days: List<AgendaDay>, today: LocalDate, gutter: Dp, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
-	val bars = spans(days)
-	val lanes = spanLanes(bars)
+	val bars = remember(days) { CalendarLayout.spans(days) }
+	val lanes = remember(bars) { CalendarLayout.spanLanes(bars) }
 	val count = (lanes.maxOrNull() ?: -1) + 1
 	Column(Modifier.fillMaxWidth().heightIn(max = BAND).padding(start = gutter)) {
 		if (count > 0) {
@@ -344,46 +356,12 @@ private fun WeekBand(days: List<AgendaDay>, today: LocalDate, gutter: Dp, onOpen
 		}
 		Row(Modifier.fillMaxWidth().weight(1f, fill = false)) {
 			for (day in days) {
+				val rows = remember(day) { day.rows.filter { untimed(it) && !CalendarLayout.inSpan(it, day.date) } }
 				Column(Modifier.weight(1f).background(todayTint(day.date == today)).verticalScroll(rememberCenteredScrollState()).padding(1.dp)) {
-					for (row in day.rows.filter { untimed(it) && !inSpan(it, day.date) }) Untimed(row, onOpen, onShow)
+					for (row in rows) Untimed(row, onOpen, onShow)
 				}
 			}
 		}
-	}
-}
-
-// A range of more than one day drawn as one bar over a stretch of days, from day [first] to day
-// [last] of the stretch.
-private class Span(val row: AgendaRow, val first: Int, val last: Int)
-
-// Whether [row] shows on [d] through a range of more than one day.
-private fun inSpan(row: AgendaRow, d: LocalDate): Boolean = row.entry.ranges.any { it.start != it.endInclusive && d in it }
-
-// The spans of a stretch of consecutive days: each range of more than one day that a row of the
-// stretch shows, cut to the stretch, once, in the order of its first day.
-private fun spans(days: List<AgendaDay>): List<Span> {
-	val seen = HashSet<Triple<String, Int, ClosedRange<LocalDate>>>()
-	val out = ArrayList<Span>()
-	days.forEachIndexed { i, day ->
-		for (row in day.rows) {
-			for (r in row.entry.ranges) {
-				if (r.start == r.endInclusive || day.date !in r) continue
-				if (!seen.add(Triple(row.file.path, row.entry.anchor.lineIndex, r))) continue
-				out += Span(row, i, minOf(days.lastIndex, i + ChronoUnit.DAYS.between(day.date, r.endInclusive).toInt()))
-			}
-		}
-	}
-	return out
-}
-
-// A lane per span, so that spans whose days overlap sit one above the other: each takes the first
-// lane free at its first day.
-private fun spanLanes(spans: List<Span>): List<Int> {
-	val ends = ArrayList<Int>()
-	return spans.map { s ->
-		val lane = ends.indexOfFirst { it < s.first }.takeIf { it >= 0 } ?: ends.size.also { ends.add(0) }
-		ends[lane] = s.last
-		lane
 	}
 }
 
@@ -407,27 +385,6 @@ private fun Bar(text: String, place: Modifier, act: Modifier, fontSize: TextUnit
 		maxLines = 1,
 		overflow = TextOverflow.Ellipsis,
 	)
-}
-
-// The minute of the day at which a timed row ends: its end, else POINT_MINUTES after its start, at
-// most midnight.
-private fun minutesEnd(row: AgendaRow): Int {
-	val from = row.time!!.toSecondOfDay() / 60
-	val end = row.end?.takeIf { it.isAfter(row.time) }?.let { it.toSecondOfDay() / 60 } ?: (from + POINT_MINUTES)
-	return minOf(end, 24 * 60)
-}
-
-// A lane per timed row, so that rows whose times overlap sit side by side: each row takes the first
-// lane free at its start. Limit: every row of the day shares the width of the most lanes the day
-// needs; a lane count per cluster of overlapping rows is the upgrade.
-private fun lanes(rows: List<AgendaRow>): List<Int> {
-	val ends = ArrayList<Int>()
-	return rows.map { row ->
-		val from = row.time!!.toSecondOfDay() / 60
-		val lane = ends.indexOfFirst { it <= from }.takeIf { it >= 0 } ?: ends.size.also { ends.add(0) }
-		ends[lane] = minutesEnd(row)
-		lane
-	}
 }
 
 @Composable
@@ -482,12 +439,14 @@ private fun MonthGrid(days: List<AgendaDay>, month: Int, today: LocalDate, onDay
 			}
 		}
 		for (week in days.chunked(7)) {
-			val bars = spans(week)
-			val lanes = spanLanes(bars)
+			val bars = remember(week) { CalendarLayout.spans(week) }
+			val lanes = remember(bars) { CalendarLayout.spanLanes(bars) }
 			val count = (lanes.maxOrNull() ?: -1) + 1
-			BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+			BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+				val maxSlots = ((maxHeight - MONTH_DATE - MONTH_PAD * 2) / SPAN_MONTH).toInt().coerceAtLeast(1)
+				val visibleLanes = minOf(count, maxOf(0, maxSlots - 1))
 				Row(Modifier.fillMaxSize()) {
-					for (day in week) {
+					week.forEachIndexed { dayIdx, day ->
 						val inMonth = day.date.monthValue == month
 						Column(
 							Modifier
@@ -506,16 +465,17 @@ private fun MonthGrid(days: List<AgendaDay>, month: Int, today: LocalDate, onDay
 									if (inMonth) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
 								)
 							}
-							// The spans' bars take the lanes below the date; the other rows, each in a bar
-							// of its own, fill the rest of three lines.
-							Spacer(Modifier.height(SPAN_MONTH * count))
-							val others = day.rows.filterNot { inSpan(it, day.date) }
-							val room = maxOf(0, 3 - count)
-							for (row in others.take(room)) {
+							Spacer(Modifier.height(SPAN_MONTH * visibleLanes))
+							val others = remember(day) { day.rows.filterNot { CalendarLayout.inSpan(it, day.date) } }
+							val hiddenSpans = bars.indices.count { i -> lanes[i] >= visibleLanes && dayIdx in bars[i].first..bars[i].last }
+							val room = maxOf(0, minOf(3, maxSlots) - visibleLanes)
+							val shownOthers = if (others.size + hiddenSpans > room) maxOf(0, room - 1) else others.size
+							for (row in others.take(shownOthers)) {
 								Bar(row.title, Modifier.fillMaxWidth().height(SPAN_MONTH), Modifier, 10.sp)
 							}
-							if (others.size > room) {
-								Text("+${others.size - room}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+							val hidden = (others.size - shownOthers) + hiddenSpans
+							if (hidden > 0) {
+								Text("+$hidden", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 							}
 						}
 					}
@@ -523,6 +483,7 @@ private fun MonthGrid(days: List<AgendaDay>, month: Int, today: LocalDate, onDay
 				// The bars take no taps, so that a tap on one opens its day as a tap on the cell does.
 				val col = maxWidth / 7
 				bars.forEachIndexed { i, s ->
+					if (lanes[i] >= visibleLanes) return@forEachIndexed
 					Bar(
 						s.row.title,
 						Modifier

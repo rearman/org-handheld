@@ -17,6 +17,15 @@ data class Event(
 	val body: String,
 )
 
+// A date/time range (<start>--<end>) preserving both Timestamp endpoints so same-day timed ranges
+// keep their start & end times for the Day/Week hour grid.
+data class TimestampRange(val start: Timestamp, val end: Timestamp) {
+	val startDate: LocalDate get() = start.date
+	val endDate: LocalDate get() = end.date
+	val multiDay: Boolean get() = start.date != end.date
+	operator fun contains(date: LocalDate): Boolean = !date.isBefore(start.date) && !date.isAfter(end.date)
+}
+
 // One heading of any level in any file, read per DESIGN.md section 3.
 //
 // [tags] are the heading's own tags. [inheritedTags] come from #+FILETAGS: and the ancestors, in that
@@ -50,7 +59,7 @@ data class Entry(
 	val category: String,
 	val event: Event?,
 	val activeStamps: List<Timestamp>,
-	val ranges: List<ClosedRange<LocalDate>>,
+	val ranges: List<TimestampRange>,
 	val sexps: List<DiarySexp>,
 	val inAgenda: Boolean,
 	val scheduledLocked: Boolean,
@@ -75,8 +84,8 @@ data class Entry(
 		deadline?.let { out.addAll(it.planningDates(from, to, scheduled = false)) }
 		for (ts in activeStamps) out.addAll(ts.occurrences(from, to))
 		for (r in ranges) {
-			var d = maxOf(r.start, from)
-			val last = minOf(r.endInclusive, to)
+			var d = maxOf(r.startDate, from)
+			val last = minOf(r.endDate, to)
 			while (!d.isAfter(last)) {
 				out.add(d)
 				d = d.plusDays(1)
@@ -284,7 +293,7 @@ internal enum class PlanKey(val word: String, val regex: Regex, private val open
 	// The pattern of org-remove-timestamp-with-keyword, which takes an active stamp w/ the blanks after
 	// it and wants at least one space after the keyword. [regex] (org-deadline-time-regexp and its kin)
 	// allows none and leaves the blanks, so Org keeps two patterns and so does this.
-	val removal: Regex = Regex("\\b" + Regex.escape(word) + " +<[^>\\n]+>[ \\t]*")
+	val removal: Regex = Regex("\\b" + Regex.escape(word) + " *<[^>\\n]+>[ \\t]*")
 
 	companion object {
 		// The three keywords w/o their colons, as a regexp alternation.
@@ -343,8 +352,44 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 
 	fun section(h: Heading): Section = Section.of(document.lines, h.start)
 
-	// Every heading's entry, in document order.
-	val entries: List<Entry> by lazy { document.headings.map { entry(it) } }
+	// Every heading's entry, built in a single O(N) top-down pass in document order.
+	val entries: List<Entry> by lazy { buildEntries() }
+
+	private class InheritedState(
+		val childOutlinePath: List<String>,
+		val childTags: List<String>,
+		val category: String,
+		val skipped: Boolean,
+	)
+
+	private val fileArchived: Boolean =
+		ARCHIVE in fileTags && ARCHIVE !in settings.tagsExcludedFromInheritance
+
+	// A heading the agenda skips w/ its subtree: one whose title begins w/ COMMENT, or one tagged :ARCHIVE:
+	// (org-agenda-skip-comment-trees and org-agenda-skip-archived-trees).
+	private fun isSkipped(head: Headline): Boolean =
+		(head.title.startsWith(COMMENT) && (head.title.length == COMMENT.length || OrgDocument.isBlankChar(head.title[COMMENT.length]))) ||
+			ARCHIVE in head.tags
+
+	private fun buildEntries(): List<Entry> {
+		val lines = document.lines
+		val anchorCounts = Anchor.counts(document)
+		val stateByStart = HashMap<Int, InheritedState>(document.headings.size * 2)
+		val out = ArrayList<Entry>(document.headings.size)
+		for (h in document.headings) {
+			val parent = h.parent?.let { stateByStart[it.start] }
+			val s = section(h)
+			val head = headline(h)
+			val cat = s.property(lines, FieldChange.CATEGORY)?.value?.takeIf { it.isNotEmpty() }
+				?: parent?.category ?: fileCategory
+			val skip = fileArchived || (parent?.skipped == true) || isSkipped(head)
+			val outlinePath = parent?.childOutlinePath ?: emptyList()
+			val ancestorTags = parent?.childTags ?: fileTags
+			stateByStart[h.start] = InheritedState(outlinePath + head.title, ancestorTags + head.tags, cat, skip)
+			out.add(buildEntry(h, s, head, outlinePath, ancestorTags, cat, !skip, Anchor.of(document, h, anchorCounts)))
+		}
+		return out
+	}
 
 	// The :CATEGORY: of the heading or its nearest ancestor that has one, else the file's category, as
 	// org-get-category gives it. An empty value counts as none.
@@ -360,31 +405,41 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 	// The ancestors of a heading, outermost first.
 	private fun ancestors(h: Heading): List<Heading> = generateSequence(h.parent) { it.parent }.toList().asReversed()
 
-	// A heading the agenda skips w/ its subtree: one whose title begins w/ COMMENT, or one tagged :ARCHIVE:
-	// (org-agenda-skip-comment-trees and org-agenda-skip-archived-trees).
-	private fun skipped(h: Heading): Boolean {
-		val head = headline(h)
-		return head.title == COMMENT || head.title.startsWith("$COMMENT ") || ARCHIVE in head.tags
-	}
-
 	fun entry(h: Heading): Entry {
-		val lines = document.lines
 		val s = section(h)
 		val head = headline(h)
-		val planning = s.planning(lines)
 		val up = ancestors(h)
+		val upHeads = up.map { headline(it) }
+		val outlinePath = upHeads.map { it.title }
+		val ancestorTags = fileTags + upHeads.flatMap { it.tags }
+		val inAgenda = !fileArchived && !isSkipped(head) && upHeads.none { isSkipped(it) }
+		return buildEntry(h, s, head, outlinePath, ancestorTags, category(h), inAgenda, Anchor.of(document, h))
+	}
+
+	private fun buildEntry(
+		h: Heading,
+		s: Section,
+		head: Headline,
+		outlinePath: List<String>,
+		ancestorTags: List<String>,
+		category: String,
+		inAgenda: Boolean,
+		anchor: Anchor,
+	): Entry {
+		val lines = document.lines
+		val planning = s.planning(lines)
 		val stamps = eventStamps(s.stamps(lines))
 		val properties = LinkedHashMap<String, String>()
 		for (p in s.properties(lines)) properties.putIfAbsent(p.key, p.value)
-		val warn = s.property(lines, FieldChange.WARN_TIME)?.value?.trim { OrgDocument.isBlankChar(it) }?.toIntOrNull()
+		val warn = properties.entries.firstOrNull { it.key.equals(FieldChange.WARN_TIME, ignoreCase = true) }
+			?.value?.trim { OrgDocument.isBlankChar(it) }?.toIntOrNull()
 		val own = head.tags
-		val inherited = keepLast(fileTags + up.flatMap { headline(it).tags })
-			.filter { it !in own && it !in settings.tagsExcludedFromInheritance }
+		val inherited = keepLast(ancestorTags).filter { it !in own && it !in settings.tagsExcludedFromInheritance }
 		val dates = AgendaText.scan(listOf(head.title) + AgendaText.ownLines(lines, s))
 		return Entry(
 			file = path,
-			anchor = Anchor.of(document, h),
-			outlinePath = up.map { headline(it).title },
+			anchor = anchor,
+			outlinePath = outlinePath,
 			level = h.level,
 			state = head.keyword,
 			done = keywords.isDone(head.keyword),
@@ -398,12 +453,12 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 			closed = planning.closed,
 			properties = properties,
 			body = s.body(lines),
-			category = category(h),
+			category = category,
 			event = stamps?.let { Event(it, it.first().repeater, it.map { ts -> ts.date.dayOfWeek }.toSortedSet(), warn, s.rest(lines)) },
 			activeStamps = dates.stamps,
 			ranges = dates.ranges,
 			sexps = dates.sexps,
-			inAgenda = (up + h).none { skipped(it) },
+			inAgenda = inAgenda,
 			scheduledLocked = planning.scheduledLocked,
 			deadlineLocked = planning.deadlineLocked,
 			closedLocked = planning.closedLocked,
@@ -414,6 +469,15 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 	private fun headingText(h: Heading): String =
 		document.lines[h.start].text.substring(h.level + 1).trimEnd { OrgDocument.isBlankChar(it) }
 
+	// First open TODO heading in [h]'s subtree (excluding [h] itself), in document order.
+	private fun firstOpenDescendant(h: Heading, isOpen: (Heading) -> Boolean): Heading? {
+		for (child in h.children) {
+			if (isOpen(child)) return child
+			firstOpenDescendant(child, isOpen)?.let { return it }
+		}
+		return null
+	}
+
 	// Why a change of [h] from [from] to the done state [to] is refused, as Org's org-blocker-hook
 	// refuses it, or null: an open TODO among its descendants, an open TODO ahead of it under a parent
 	// (or an open TODO ancestor's parent) w/ an :ORDERED: property (org-enforce-todo-dependencies), or
@@ -423,16 +487,18 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 		if (to == null || !keywords.isDone(to) || keywords.isDone(from)) return null
 		if (settings.enforceTodoDependencies) {
 			val open = { x: Heading -> keywords.isOpen(headline(x).keyword) }
-			document.headings.firstOrNull { it.start > h.start && it.start < h.subtreeEnd && open(it) }
-				?.let { return "\"${headingText(it)}\"" }
+			firstOpenDescendant(h, open)?.let { return "\"${headingText(it)}\"" }
 			var cur = h
 			var parent = h.parent
 			while (parent != null) {
 				val p = parent
 				val ordered = section(p).property(document.lines, ORDERED)?.value?.let { it.isNotEmpty() && it != "nil" } == true
 				if (ordered) {
-					document.headings.firstOrNull { it.start > p.start && it.start < cur.start && open(it) }
-						?.let { return "\"${headingText(it)}\"" }
+					for (sib in p.children) {
+						if (sib === cur) break
+						if (open(sib)) return "\"${headingText(sib)}\""
+						firstOpenDescendant(sib, open)?.let { return "\"${headingText(it)}\"" }
+					}
 				}
 				if (!open(p)) break
 				cur = p
@@ -498,7 +564,7 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 // sexps, each found once (a range's ends and a sexp are not read again as plain stamps).
 internal class AgendaText(
 	val stamps: List<Timestamp>,
-	val ranges: List<ClosedRange<LocalDate>>,
+	val ranges: List<TimestampRange>,
 	val sexps: List<DiarySexp>,
 ) {
 	companion object {
@@ -508,8 +574,8 @@ internal class AgendaText(
 		// A block whose contents hold no timestamp objects for Org's parser.
 		private val VERBATIM_BEGIN = Regex("""[ \t]*#\+BEGIN_(SRC|EXAMPLE|EXPORT|COMMENT)\b.*""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
-		// A comment line ("# " or a lone "#"), a fixed-width line (": " or a lone ":"), or a keyword line.
-		private val NO_OBJECTS = Regex("""[ \t]*(?:#(?: .*)?|:(?: .*)?|#\+.*)""", RegexOption.DOT_MATCHES_ALL)
+		// A comment line ("# ", "#\t", or a lone "#"), a fixed-width line (": ", ":\t", or a lone ":"), or a keyword line.
+		private val NO_OBJECTS = Regex("""[ \t]*(?:#(?:[ \t].*)?|:(?:[ \t].*)?|#\+.*)""", RegexOption.DOT_MATCHES_ALL)
 
 		// The lines of a heading's section in which Org's agenda reads a timestamp: all but the planning
 		// line (read as SCHEDULED and DEADLINE), comment, fixed-width, and keyword lines, and the lines of
@@ -538,7 +604,7 @@ internal class AgendaText(
 
 		fun scan(texts: List<String>): AgendaText {
 			val stamps = ArrayList<Timestamp>()
-			val ranges = ArrayList<ClosedRange<LocalDate>>()
+			val ranges = ArrayList<TimestampRange>()
 			val sexps = ArrayList<DiarySexp>()
 			for (text in texts) {
 				// A diary sexp line holds its sexp & the diary text, & no timestamp.
@@ -551,7 +617,7 @@ internal class AgendaText(
 				for (m in RANGE.findAll(text)) {
 					val a = Timestamp.parse(m.groupValues[1])
 					val b = Timestamp.parse(m.groupValues[2])
-					if (a != null && b != null && a.active && b.active && !b.date.isBefore(a.date)) ranges.add(a.date..b.date)
+					if (a != null && b != null && a.active && b.active && !b.date.isBefore(a.date)) ranges.add(TimestampRange(a, b))
 				}
 				rest = rest.replace(RANGE, " ")
 				for (m in DiarySexp.STAMP.findAll(rest)) {

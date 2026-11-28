@@ -4,10 +4,15 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
+
+// A human-readable label for a picked folder URI, falling back to the raw URI if malformed.
+fun Folder.displayName(): String = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(uri)) }.getOrDefault(uri)
 
 // The picked folders as the Storage Access Framework serves them (DESIGN.md section 3, Folders).
-class Storage(private val resolver: ContentResolver) {
+class Storage(private val resolver: ContentResolver, private val backupDir: File? = null) {
 	// The .org files of [folder], keyed by document URI.
 	fun orgFiles(folder: Folder): Map<Uri, Found> {
 		val tree = Uri.parse(folder.uri)
@@ -19,10 +24,26 @@ class Storage(private val resolver: ContentResolver) {
 	fun read(uri: Uri): String =
 		(resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())).use { it.readBytes().toString(Charsets.UTF_8) }
 
-	// The whole text of a document written in one stream, the old bytes truncated ("wt"), as UTF-8
-	// (DESIGN.md section 4 rule 6).
+	// The whole text of a document written in one stream, the old bytes truncated ("wt"), flushed &
+	// synced to disk as UTF-8 (DESIGN.md section 4 rule 6). When [backupDir] is set, keeps a best-effort
+	// pre-write copy in app-private cache until sync succeeds so a failed write can be recovered.
 	fun write(uri: Uri, text: String) {
-		(resolver.openOutputStream(uri, "wt") ?: throw FileNotFoundException(uri.toString())).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+		val backup = backupDir?.let { File(it, "last-write-backup.org") }
+		if (backup != null) {
+			runCatching {
+				backup.parentFile?.mkdirs()
+				backup.writeText(read(uri), Charsets.UTF_8)
+			}
+		}
+		val pfd = resolver.openFileDescriptor(uri, "wt") ?: throw FileNotFoundException(uri.toString())
+		pfd.use {
+			FileOutputStream(it.fileDescriptor).use { out ->
+				out.write(text.toByteArray(Charsets.UTF_8))
+				out.flush()
+				runCatching { out.fd.sync() }
+			}
+		}
+		if (backup != null) runCatching { backup.delete() }
 	}
 
 	// A new, empty document named [name] in the folder [folder], or null when the provider refuses. The
@@ -37,9 +58,19 @@ class Storage(private val resolver: ContentResolver) {
 		val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
 		val out = ArrayList<Doc>()
 		resolver.query(uri, COLUMNS, null, null, null)?.use { c ->
+			val idCol = c.getColumnIndex(Document.COLUMN_DOCUMENT_ID)
+			val nameCol = c.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+			val mimeCol = c.getColumnIndex(Document.COLUMN_MIME_TYPE)
+			val sizeCol = c.getColumnIndex(Document.COLUMN_SIZE)
+			val modCol = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+			if (idCol < 0) return@use
 			while (c.moveToNext()) {
-				val stamp = Stamp(if (c.isNull(3)) -1 else c.getLong(3), if (c.isNull(4)) -1 else c.getLong(4))
-				out.add(Doc(c.getString(0), c.getString(1) ?: "", c.getString(2) == Document.MIME_TYPE_DIR, stamp))
+				val docId = c.getString(idCol) ?: continue
+				val name = if (nameCol >= 0) c.getString(nameCol) ?: "" else ""
+				val mime = if (mimeCol >= 0) c.getString(mimeCol) else null
+				val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
+				val modified = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else -1L
+				out.add(Doc(docId, name, mime == Document.MIME_TYPE_DIR, Stamp(size, modified)))
 			}
 		}
 		return out

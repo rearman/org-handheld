@@ -53,4 +53,27 @@ class FiltersTest {
 			titles(Filters.STARTING[1].blocks.single(), text),
 		)
 	}
+
+	@Test
+	fun effortMinutesHandlesUnitsAndOverflow() {
+		val text = """
+			* A
+			:PROPERTIES:
+			:Effort: 2h 30min
+			:END:
+			* B
+			:PROPERTIES:
+			:Effort: 99999999999999999999:00
+			:END:
+		""".trimIndent() + "\n"
+		val entries = OrgFile.parse("a.org", text, OrgSettings.STARTING).entries
+		assertEquals(150, Filters.effortMinutes(entries[0]))
+		assertEquals(null, Filters.effortMinutes(entries[1]))
+	}
+
+	@Test
+	fun allTodoBlockMatchesOpenEntriesOnly() {
+		val text = "* TODO Open\n* DONE Closed\n* Plain\n"
+		assertEquals(listOf("Open"), titles(Block("All TODOs", allTodo = true), text))
+	}
 }

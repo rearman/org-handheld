@@ -29,4 +29,29 @@ class AlarmsTest {
 		val alarms = Alarms.next(listOf(file), LocalDateTime.of(2026, 11, 23, 10, 0))
 		assertEquals(listOf("Compressor PM" to LocalDateTime.of(2026, 11, 30, 8, 45)), alarms.map { it.title to it.at })
 	}
+
+	@Test
+	fun duplicateHeadingsGetDistinctIdsAndDoneEntryGetsNoAlarm() {
+		val text = """
+			* Standup
+			:PROPERTIES:
+			:APPT_WARNTIME: 5
+			:END:
+			<2026-11-24 Tue 09:00>
+			* Standup
+			:PROPERTIES:
+			:APPT_WARNTIME: 10
+			:END:
+			<2026-11-24 Tue 10:00>
+			* DONE Finished meeting
+			:PROPERTIES:
+			:APPT_WARNTIME: 5
+			:END:
+			<2026-11-24 Tue 11:00>
+		""".trimIndent() + "\n"
+		val file = OrgFile.parse("a.org", text, OrgSettings.STARTING)
+		val alarms = Alarms.next(listOf(file), LocalDateTime.of(2026, 11, 24, 8, 0))
+		assertEquals(2, alarms.size)
+		assertEquals(2, alarms.map { it.id }.toSet().size)
+	}
 }

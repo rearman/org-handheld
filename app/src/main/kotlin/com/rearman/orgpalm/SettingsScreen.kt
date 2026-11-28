@@ -45,27 +45,30 @@ import com.rearman.orgpalm.org.Priorities
 // under them; a field that does not read as its type keeps its stored value.
 @Composable
 fun SettingsScreen(model: AppModel, folders: List<Folder>, onAddFolder: () -> Unit) {
-	val s = model.settings.value
-	var keywords by remember(s) { mutableStateOf(SettingsCodec.keywordsText(s.todoKeywords)) }
-	var tagsColumn by remember(s) { mutableStateOf(s.tagsColumn.toString()) }
-	var excluded by remember(s) { mutableStateOf(s.tagsExcludedFromInheritance.joinToString(" ")) }
-	var logDone by remember(s) { mutableStateOf(s.logDone) }
-	var logRepeat by remember(s) { mutableStateOf(s.logRepeat) }
-	var logReschedule by remember(s) { mutableStateOf(s.logReschedule) }
-	var logRedeadline by remember(s) { mutableStateOf(s.logRedeadline) }
-	var drawer by remember(s) { mutableStateOf(s.logIntoDrawer ?: "") }
-	var afterDrawers by remember(s) { mutableStateOf(s.logNotesAfterDrawers) }
-	var refile by remember(s) { mutableStateOf(s.refilePosition) }
-	var capture by remember(s) { mutableStateOf(s.capturePosition) }
-	var enforceTodo by remember(s) { mutableStateOf(s.enforceTodoDependencies) }
-	var enforceBoxes by remember(s) { mutableStateOf(s.enforceCheckboxDependencies) }
-	var highest by remember(s) { mutableStateOf(Priorities.text(s.priorityHighest) ?: "") }
-	var lowest by remember(s) { mutableStateOf(Priorities.text(s.priorityLowest) ?: "") }
-	var default by remember(s) { mutableStateOf(Priorities.text(s.priorityDefault) ?: "") }
-	var warningDays by remember(s) { mutableStateOf(s.deadlineWarningDays.toString()) }
-	val stored = model.captureTarget.value
-	var targetFile by remember(stored) { mutableStateOf(stored.file) }
-	var targetHeading by remember(stored) { mutableStateOf(stored.heading) }
+	val loadedSettings by model.settings.collectAsStateWithLifecycle()
+	val loadedTarget by model.captureTarget.collectAsStateWithLifecycle()
+	val s = loadedSettings ?: return
+	val stored = loadedTarget ?: return
+	var keywords by rememberSaveable(s) { mutableStateOf(SettingsCodec.keywordsText(s.todoKeywords)) }
+	var tagsColumn by rememberSaveable(s) { mutableStateOf(s.tagsColumn.toString()) }
+	var excluded by rememberSaveable(s) { mutableStateOf(s.tagsExcludedFromInheritance.joinToString(" ")) }
+	var logDone by rememberSaveable(s) { mutableStateOf(s.logDone) }
+	var logRepeat by rememberSaveable(s) { mutableStateOf(s.logRepeat) }
+	var logReschedule by rememberSaveable(s) { mutableStateOf(s.logReschedule) }
+	var logRedeadline by rememberSaveable(s) { mutableStateOf(s.logRedeadline) }
+	var drawer by rememberSaveable(s) { mutableStateOf(s.logIntoDrawer ?: "") }
+	var afterDrawers by rememberSaveable(s) { mutableStateOf(s.logNotesAfterDrawers) }
+	var refile by rememberSaveable(s) { mutableStateOf(s.refilePosition) }
+	var capture by rememberSaveable(s) { mutableStateOf(s.capturePosition) }
+	var enforceTodo by rememberSaveable(s) { mutableStateOf(s.enforceTodoDependencies) }
+	var enforceBoxes by rememberSaveable(s) { mutableStateOf(s.enforceCheckboxDependencies) }
+	var highest by rememberSaveable(s) { mutableStateOf(Priorities.text(s.priorityHighest) ?: "") }
+	var lowest by rememberSaveable(s) { mutableStateOf(Priorities.text(s.priorityLowest) ?: "") }
+	var default by rememberSaveable(s) { mutableStateOf(Priorities.text(s.priorityDefault) ?: "") }
+	var warningDays by rememberSaveable(s) { mutableStateOf(s.deadlineWarningDays.toString()) }
+	var targetFile by rememberSaveable(stored) { mutableStateOf(stored.file) }
+	var targetHeading by rememberSaveable(stored) { mutableStateOf(stored.heading) }
+	var status by remember { mutableStateOf<String?>(null) }
 	var picking by remember { mutableStateOf(false) }
 	// The folder whose Change opened the picker, which the picked folder replaces.
 	// Kept by its URI in saved state, as the picker may recreate the activity.
@@ -82,7 +85,7 @@ fun SettingsScreen(model: AppModel, folders: List<Folder>, onAddFolder: () -> Un
 		Text("Folders", style = MaterialTheme.typography.titleMedium)
 		for (f in folders) {
 			Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-				Text(DocumentsContract.getTreeDocumentId(Uri.parse(f.uri)), Modifier.weight(1f))
+				Text(f.displayName(), Modifier.weight(1f))
 				Text("Subfolders", style = MaterialTheme.typography.labelMedium)
 				Spacer(Modifier.width(8.dp))
 				Switch(checked = f.recursive, onCheckedChange = { model.setRecursive(f, it) })
@@ -133,13 +136,32 @@ fun SettingsScreen(model: AppModel, folders: List<Folder>, onAddFolder: () -> Un
 		}
 		NumberField("org-deadline-warning-days", warningDays) { warningDays = it }
 
+		status?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
 		Button(onClick = {
+			val parsedKeywords = SettingsCodec.keywords(keywords).filter { it.names.isNotEmpty() }
+			val parsedTagsCol = tagsColumn.trim().toIntOrNull()
+			val parsedHighest = priority(highest)
+			val parsedLowest = priority(lowest)
+			val parsedDefault = priority(default)
+			val parsedWarn = warningDays.trim().toIntOrNull()
+			val invalid = listOfNotNull(
+				"org-todo-keywords".takeIf { parsedKeywords.isEmpty() },
+				"org-tags-column".takeIf { parsedTagsCol == null },
+				"Highest priority".takeIf { parsedHighest == null },
+				"Lowest priority".takeIf { parsedLowest == null },
+				"Default priority".takeIf { parsedDefault == null },
+				"org-deadline-warning-days".takeIf { parsedWarn == null },
+			)
+			if (invalid.isNotEmpty()) {
+				status = "Invalid: ${invalid.joinToString(", ")}"
+				return@Button
+			}
 			val next = OrgSettings(
-				todoKeywords = SettingsCodec.keywords(keywords).filter { it.names.isNotEmpty() }.ifEmpty { s.todoKeywords },
-				tagsColumn = tagsColumn.trim().toIntOrNull() ?: s.tagsColumn,
-				priorityHighest = priority(highest) ?: s.priorityHighest,
-				priorityLowest = priority(lowest) ?: s.priorityLowest,
-				priorityDefault = priority(default) ?: s.priorityDefault,
+				todoKeywords = parsedKeywords,
+				tagsColumn = parsedTagsCol!!,
+				priorityHighest = parsedHighest!!,
+				priorityLowest = parsedLowest!!,
+				priorityDefault = parsedDefault!!,
 				tagsExcludedFromInheritance = excluded.split(' ', '\t').filter { it.isNotEmpty() }.toSet(),
 				logDone = logDone,
 				logRepeat = logRepeat,
@@ -151,9 +173,10 @@ fun SettingsScreen(model: AppModel, folders: List<Folder>, onAddFolder: () -> Un
 				capturePosition = capture,
 				enforceTodoDependencies = enforceTodo,
 				enforceCheckboxDependencies = enforceBoxes,
-				deadlineWarningDays = warningDays.trim().toIntOrNull() ?: s.deadlineWarningDays,
+				deadlineWarningDays = parsedWarn!!,
 			)
 			model.saveSettings(next, CaptureTarget(targetFile.trim().ifEmpty { stored.file }, targetHeading))
+			status = "Settings saved."
 		}) { Text("Save settings") }
 	}
 
@@ -168,7 +191,7 @@ fun SettingsScreen(model: AppModel, folders: List<Folder>, onAddFolder: () -> Un
 			},
 			dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
 			title = { Text("Remove folder?") },
-			text = { Text("${DocumentsContract.getTreeDocumentId(Uri.parse(f.uri))} leaves the list. Its files stay on the phone.") },
+			text = { Text("${f.displayName()} leaves the list. Its files stay on the phone.") },
 		)
 	}
 

@@ -62,4 +62,37 @@ class WalkTest {
 		assertEquals(listOf("b", "c"), reads)
 		assertEquals(listOf("a.org", "b.org", "c.org"), cache.files.map { it.second.path })
 	}
+
+	@Test
+	fun recursiveWalkStopsAtSymlinkCycles() {
+		val cyclic = mapOf(
+			"root" to listOf(Doc("sub", "sub", true, stamp), Doc("root/a.org", "a.org", false, stamp)),
+			"sub" to listOf(Doc("root", "loop", true, stamp), Doc("sub/b.org", "b.org", false, stamp)),
+		)
+		val found = Walk.orgFiles("root", recursive = true) { cyclic.getValue(it) }.map { it.path }
+		assertEquals(listOf("a.org", "sub/b.org"), found)
+	}
+
+	@Test
+	fun cacheRereadsWhenStampMetadataIsUnknownOrPathChanges() {
+		val cache = FileCache<String>()
+		val reads = ArrayList<String>()
+		val read = { key: String, f: Found -> reads.add(key); OrgFile.parse(f.path, "* $key\n", OrgSettings.STARTING) }
+		cache.refresh(
+			mapOf(
+				"u" to Found("u", "u.org", Stamp(-1, -1)),
+				"r" to Found("r", "old.org", Stamp(10, 100)),
+			),
+			read,
+		)
+		reads.clear()
+		cache.refresh(
+			mapOf(
+				"u" to Found("u", "u.org", Stamp(-1, -1)),
+				"r" to Found("r", "new.org", Stamp(10, 100)),
+			),
+			read,
+		)
+		assertEquals(listOf("u", "r"), reads)
+	}
 }

@@ -18,12 +18,28 @@ data class Anchor(val lineIndex: Int, val headingLine: String, val sectionText: 
 		fun of(doc: OrgDocument, h: Heading): Anchor {
 			val line = doc.lines[h.start].text
 			val text = sectionText(doc, h)
-			// A scan of every heading per anchor: O(n^2) over a file whose entries all take anchors, cheap
-			// while only twin heading lines build a section text. A map of heading line to count, built
-			// once per OrgFile, is the upgrade if a large file reads slowly.
 			val copies = doc.headings.count { doc.lines[it.start].text == line && sectionText(doc, it) == text }
 			return Anchor(h.start, line, text, copies)
 		}
+
+		// O(N) anchor-count table built once per OrgFile so OrgFile.entries builds anchors in O(N).
+		internal fun counts(doc: OrgDocument): Map<Pair<String, String>, Int> {
+			val map = HashMap<Pair<String, String>, Int>(doc.headings.size * 2)
+			for (h in doc.headings) {
+				val key = doc.lines[h.start].text to sectionText(doc, h)
+				map[key] = (map[key] ?: 0) + 1
+			}
+			return map
+		}
+
+		internal fun of(doc: OrgDocument, h: Heading, counts: Map<Pair<String, String>, Int>): Anchor {
+			val line = doc.lines[h.start].text
+			val text = sectionText(doc, h)
+			return Anchor(h.start, line, text, counts[line to text] ?: 1)
+		}
+
+		fun subtreeText(doc: OrgDocument, h: Heading): String =
+			doc.lines.subList(h.start, h.subtreeEnd).joinToString("\n") { it.text }
 
 		internal fun sectionText(doc: OrgDocument, h: Heading): String =
 			doc.lines.subList(h.start + 1, h.end).joinToString("\n") { it.text }

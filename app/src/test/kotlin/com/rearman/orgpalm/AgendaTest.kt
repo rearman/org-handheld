@@ -5,6 +5,7 @@ import com.rearman.orgpalm.org.OrgSettings
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate
+import java.time.LocalTime
 
 class AgendaTest {
 	// Today's untimed rows sort by Org's urgency: priority first (1000 a step), then a SCHEDULED line
@@ -31,5 +32,15 @@ class AgendaTest {
 			listOf("Urgent stamp", "Scheduled today", "Missed deadline", "Plain stamp", "Coming deadline"),
 			rows.map { it.entry.title },
 		)
+	}
+
+	@Test
+	fun sameDayTimedRangeShowsTimeOnAgenda() {
+		val day = LocalDate.of(2026, 11, 30)
+		val text = "* Review\n<2026-11-30 Mon 13:00>--<2026-11-30 Mon 15:00>\n"
+		val file = OrgFile.parse("a.org", text, OrgSettings.STARTING)
+		val row = Agenda.days(listOf(file), day, day, day).single().rows.single()
+		assertEquals(LocalTime.of(13, 0), row.time)
+		assertEquals(LocalTime.of(15, 0), row.end)
 	}
 }

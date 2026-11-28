@@ -27,7 +27,10 @@ class Stores(private val context: Context) {
 	val settings: Flow<OrgSettings> = context.store.data.map { SettingsCodec.read(it) }
 
 	val folders: Flow<List<Folder>> = context.store.data.map { p ->
-		(p[FOLDERS] ?: emptySet()).map { Folder(it.substring(2), it.startsWith(RECURSIVE)) }.sortedBy { it.uri }
+		(p[FOLDERS] ?: emptySet())
+			.filter { it.length >= 2 }
+			.map { Folder(it.substring(2), it.startsWith(RECURSIVE)) }
+			.sortedBy { it.uri }
 	}
 
 	suspend fun seed() {
@@ -37,19 +40,19 @@ class Stores(private val context: Context) {
 	// Adds a folder, flat, or keeps the one already there.
 	suspend fun addFolder(uri: String) {
 		context.store.edit { p ->
-			val set = p[FOLDERS] ?: emptySet()
+			val set = (p[FOLDERS] ?: emptySet()).filter { it.length >= 2 }.toSet()
 			if (set.none { it.substring(2) == uri }) p[FOLDERS] = set + (FLAT + uri)
 		}
 	}
 
 	suspend fun removeFolder(uri: String) {
-		context.store.edit { p -> p[FOLDERS] = (p[FOLDERS] ?: emptySet()).filter { it.substring(2) != uri }.toSet() }
+		context.store.edit { p -> p[FOLDERS] = (p[FOLDERS] ?: emptySet()).filter { it.length >= 2 && it.substring(2) != uri }.toSet() }
 	}
 
 	// Puts [new] in the place of [old] w/ its mark, or drops [old] when [new] is listed already.
 	suspend fun replaceFolder(old: String, new: String) {
 		context.store.edit { p ->
-			val set = p[FOLDERS] ?: emptySet()
+			val set = (p[FOLDERS] ?: emptySet()).filter { it.length >= 2 }
 			val mark = set.firstOrNull { it.substring(2) == old }?.take(2) ?: FLAT
 			val rest = set.filter { it.substring(2) != old }
 			p[FOLDERS] = (if (rest.any { it.substring(2) == new }) rest else rest + (mark + new)).toSet()
@@ -58,7 +61,10 @@ class Stores(private val context: Context) {
 
 	suspend fun setRecursive(uri: String, recursive: Boolean) {
 		context.store.edit { p ->
-			p[FOLDERS] = (p[FOLDERS] ?: emptySet()).map { if (it.substring(2) == uri) (if (recursive) RECURSIVE else FLAT) + uri else it }.toSet()
+			p[FOLDERS] = (p[FOLDERS] ?: emptySet())
+				.filter { it.length >= 2 }
+				.map { if (it.substring(2) == uri) (if (recursive) RECURSIVE else FLAT) + uri else it }
+				.toSet()
 		}
 	}
 
@@ -137,6 +143,10 @@ object SettingsCodec {
 
 	fun read(p: Preferences): OrgSettings {
 		val s = OrgSettings.STARTING
+		fun logMode(key: Preferences.Key<String>, fallback: LogMode): LogMode =
+			p[key]?.let { runCatching { LogMode.valueOf(it) }.getOrNull() } ?: fallback
+		fun position(key: Preferences.Key<String>, fallback: Position): Position =
+			p[key]?.let { runCatching { Position.valueOf(it) }.getOrNull() } ?: fallback
 		return OrgSettings(
 			todoKeywords = p[TODO_KEYWORDS]?.let { keywords(it) } ?: s.todoKeywords,
 			tagsColumn = p[TAGS_COLUMN] ?: s.tagsColumn,
@@ -144,14 +154,14 @@ object SettingsCodec {
 			priorityLowest = p[PRIORITY_LOWEST] ?: s.priorityLowest,
 			priorityDefault = p[PRIORITY_DEFAULT] ?: s.priorityDefault,
 			tagsExcludedFromInheritance = p[TAGS_EXCLUDED] ?: s.tagsExcludedFromInheritance,
-			logDone = p[LOG_DONE]?.let { LogMode.valueOf(it) } ?: s.logDone,
-			logRepeat = p[LOG_REPEAT]?.let { LogMode.valueOf(it) } ?: s.logRepeat,
-			logReschedule = p[LOG_RESCHEDULE]?.let { LogMode.valueOf(it) } ?: s.logReschedule,
-			logRedeadline = p[LOG_REDEADLINE]?.let { LogMode.valueOf(it) } ?: s.logRedeadline,
-			logIntoDrawer = p[LOG_INTO_DRAWER]?.let { it.ifEmpty { null } } ?: s.logIntoDrawer,
+			logDone = logMode(LOG_DONE, s.logDone),
+			logRepeat = logMode(LOG_REPEAT, s.logRepeat),
+			logReschedule = logMode(LOG_RESCHEDULE, s.logReschedule),
+			logRedeadline = logMode(LOG_REDEADLINE, s.logRedeadline),
+			logIntoDrawer = if (LOG_INTO_DRAWER in p) p[LOG_INTO_DRAWER]?.ifEmpty { null } else s.logIntoDrawer,
 			logNotesAfterDrawers = p[LOG_NOTES_AFTER_DRAWERS] ?: s.logNotesAfterDrawers,
-			refilePosition = p[REFILE_POSITION]?.let { Position.valueOf(it) } ?: s.refilePosition,
-			capturePosition = p[CAPTURE_POSITION]?.let { Position.valueOf(it) } ?: s.capturePosition,
+			refilePosition = position(REFILE_POSITION, s.refilePosition),
+			capturePosition = position(CAPTURE_POSITION, s.capturePosition),
 			enforceTodoDependencies = p[ENFORCE_TODO] ?: s.enforceTodoDependencies,
 			enforceCheckboxDependencies = p[ENFORCE_CHECKBOX] ?: s.enforceCheckboxDependencies,
 			deadlineWarningDays = p[DEADLINE_WARNING_DAYS] ?: s.deadlineWarningDays,
@@ -222,6 +232,7 @@ object FilterCodec {
 								.put("tags", JSONArray(b.tags.toList()))
 								.put("categories", JSONArray(b.categories.toList()))
 								.put("stuck", b.stuck)
+								.put("allTodo", b.allTodo)
 								.put("byTag", b.byTag)
 						},
 					),
@@ -231,26 +242,34 @@ object FilterCodec {
 
 	fun read(text: String): List<SavedFilter> {
 		val array = JSONArray(text)
-		return (0 until array.length()).map { i ->
-			val f = array.getJSONObject(i)
-			val blocks = f.getJSONArray("blocks")
-			SavedFilter(
-				f.getString("name"),
-				(0 until blocks.length()).map { j ->
-					val b = blocks.getJSONObject(j)
-					Block(
-						header = b.getString("header"),
-						span = b.optLong("span"),
-						states = strings(b.optJSONArray("states")),
-						tags = strings(b.optJSONArray("tags")),
-						categories = strings(b.optJSONArray("categories")),
-						stuck = b.optBoolean("stuck"),
-						byTag = b.optBoolean("byTag"),
-					)
-				},
-			)
+		return (0 until array.length()).mapNotNull { i ->
+			runCatching {
+				val f = array.getJSONObject(i)
+				val name = f.optString("name", "").trim()
+				if (name.isEmpty()) return@mapNotNull null
+				val blocks = f.optJSONArray("blocks") ?: JSONArray()
+				SavedFilter(
+					name,
+					(0 until blocks.length()).mapNotNull { j ->
+						runCatching {
+							val b = blocks.getJSONObject(j)
+							Block(
+								header = b.optString("header", ""),
+								span = b.optLong("span", 0L),
+								states = strings(b.optJSONArray("states")),
+								tags = strings(b.optJSONArray("tags")),
+								categories = strings(b.optJSONArray("categories")),
+								stuck = b.optBoolean("stuck", false),
+								allTodo = b.optBoolean("allTodo", false),
+								byTag = b.optBoolean("byTag", false),
+							)
+						}.getOrNull()
+					},
+				)
+			}.getOrNull()
 		}
 	}
 
-	private fun strings(a: JSONArray?): Set<String> = if (a == null) emptySet() else (0 until a.length()).map { a.getString(it) }.toSet()
+	private fun strings(a: JSONArray?): Set<String> =
+		if (a == null) emptySet() else (0 until a.length()).mapNotNull { if (a.isNull(it)) null else a.optString(it) }.toSet()
 }

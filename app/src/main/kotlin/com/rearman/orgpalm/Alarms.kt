@@ -8,13 +8,18 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import com.rearman.orgpalm.org.FieldChange
 import com.rearman.orgpalm.org.OrgFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -26,6 +31,9 @@ object Alarms {
 	private const val CHANNEL = "alarms"
 	private const val PREFS = "alarms"
 	private const val IDS = "ids"
+	private const val SCHEDULED = "scheduled"
+	private const val EXTRA_ID = "id"
+	private const val EXTRA_AT_MILLIS = "at_millis"
 	private const val EXTRA_TITLE = "title"
 	private const val EXTRA_TEXT = "text"
 
@@ -33,67 +41,133 @@ object Alarms {
 	// further out, gets no alarm until the window reaches it; a search per repeater is the upgrade.
 	const val WINDOW_DAYS = 366L
 
-	private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+	// Safely below Android 12+'s 500-alarm per-app limit in AlarmManager.
+	const val MAX_ALARMS = 450
 
-	// One alarm: its id (stable per file & heading line), when it rings, when the event starts, & the
+	private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+	private val lock = Any()
+
+	// One alarm: its id (unique per document & heading), when it rings, when the event starts, & the
 	// entry's title.
 	data class Alarm(val id: Int, val at: LocalDateTime, val start: LocalDateTime, val title: String)
 
 	// The next alarm after [now] of each entry w/ :APPT_WARNTIME:, from the timed stamps that put it
 	// on the agenda (Agenda.stampOn).
-	fun next(files: List<OrgFile>, now: LocalDateTime): List<Alarm> {
+	fun next(files: List<OrgFile>, now: LocalDateTime): List<Alarm> =
+		nextKeyed(files.map { it.path to it }, now)
+
+	// Same as [next], keyed by document URI so duplicate relative paths across folders never collide.
+	fun nextLoaded(loaded: List<Loaded>, now: LocalDateTime): List<Alarm> =
+		nextKeyed(loaded.map { it.uri.toString() to it.file }, now)
+
+	private fun nextKeyed(files: List<Pair<String, OrgFile>>, now: LocalDateTime): List<Alarm> {
 		val out = ArrayList<Alarm>()
+		val usedIds = HashSet<Int>()
 		val today = now.toLocalDate()
-		for (file in files) {
+		for ((key, file) in files) {
 			for (e in file.entries) {
-				val warn = e.property(FieldChange.WARN_TIME)?.trim()?.toIntOrNull() ?: continue
+				if (e.done) continue
+				val warn = e.property(FieldChange.WARN_TIME)?.trim()?.toIntOrNull()?.takeIf { it >= 0 } ?: continue
 				for (d in e.agendaDates(today, today.plusDays(WINDOW_DAYS))) {
 					val time = Agenda.stampOn(e, d)?.start ?: continue
 					val start = d.atTime(time)
 					val at = start.minusMinutes(warn.toLong())
 					if (at.isAfter(now)) {
-						out.add(Alarm((file.path + "\n" + e.anchor.headingLine).hashCode(), at, start, e.title))
+						var id = "$key\n${e.anchor.lineIndex}\n${e.anchor.headingLine}".hashCode()
+						while (!usedIds.add(id)) id++
+						out.add(Alarm(id, at, start, e.title))
 						break
 					}
 				}
 			}
 		}
-		return out
+		return out.sortedBy { it.at }.take(MAX_ALARMS)
 	}
 
-	// Cancels the alarms set last time & sets one per entry for [files].
-	fun schedule(context: Context, files: List<OrgFile>) {
-		val am = context.getSystemService(AlarmManager::class.java)
+	// Cancels changed/obsolete alarms & schedules [loaded], serialized across walk & receivers.
+	fun schedule(context: Context, loaded: List<Loaded>, minNow: LocalDateTime = LocalDateTime.now()) {
+		scheduleAlarms(context, nextLoaded(loaded, minNow))
+	}
+
+	// Re-registers previously persisted future alarms synchronously (fast path for reboot/time change).
+	fun rescheduleCached(context: Context, now: LocalDateTime = LocalDateTime.now()) {
+		synchronized(lock) {
+			val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+			val raw = prefs.getString(SCHEDULED, null) ?: return
+			val cached = decode(raw).filter { it.at.isAfter(now) }
+			applyScheduleLocked(context, cached, force = true)
+		}
+	}
+
+	private fun scheduleAlarms(context: Context, alarms: List<Alarm>) {
+		synchronized(lock) {
+			applyScheduleLocked(context, alarms, force = false)
+		}
+	}
+
+	private fun applyScheduleLocked(context: Context, alarms: List<Alarm>, force: Boolean) {
 		val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-		for (old in prefs.getStringSet(IDS, emptySet()).orEmpty()) am.cancel(pending(context, old.toInt(), null))
-		val alarms = next(files, LocalDateTime.now())
+		val encoded = encode(alarms)
+		if (!force && encoded == prefs.getString(SCHEDULED, null)) return
+		val am = context.getSystemService(AlarmManager::class.java) ?: return
+		val oldIds = prefs.getStringSet(IDS, emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }
+		for (old in oldIds) am.cancel(pending(context, old, null, 0L))
+		val zone = ZoneId.systemDefault()
+		val scheduledIds = HashSet<String>()
 		for (a in alarms) {
-			val millis = a.at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-			val pi = pending(context, a.id, a)
+			val millis = a.at.atZone(zone).toInstant().toEpochMilli()
+			val pi = pending(context, a.id, a, millis)
 			// W/o the exact-alarm grant (API 31 & up), the alarm rings inexactly rather than not at all.
-			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
-				am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
-			} else {
-				am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+			runCatching {
+				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+					am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+				} else {
+					am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+				}
+				scheduledIds.add(a.id.toString())
 			}
 		}
-		prefs.edit().putStringSet(IDS, alarms.map { it.id.toString() }.toSet()).apply()
+		prefs.edit()
+			.putStringSet(IDS, scheduledIds)
+			.putString(SCHEDULED, encoded)
+			.commit()
 	}
 
-	// Reads the folders fresh & schedules, for a receiver that runs w/o the app's model.
-	suspend fun scheduleFromDisk(context: Context) {
+	// Reads the folders fresh & schedules, isolating per-folder & per-file errors.
+	suspend fun scheduleFromDisk(context: Context, minNow: LocalDateTime = LocalDateTime.now()) {
 		val stores = Stores(context)
 		val storage = Storage(context.contentResolver)
 		val settings = stores.settings.first()
-		val files = stores.folders.first().flatMap { folder ->
-			storage.orgFiles(folder).map { (uri, found) -> OrgFile.parse(found.path, storage.read(uri), settings) }
+		val loaded = ArrayList<Loaded>()
+		val seenDocKeys = HashSet<String>()
+		for (folder in stores.folders.first()) {
+			val files = try {
+				storage.orgFiles(folder)
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Exception) {
+				continue
+			}
+			val authority = Uri.parse(folder.uri).authority ?: ""
+			for ((uri, found) in files) {
+				if (!seenDocKeys.add("$authority:${found.id}")) continue
+				try {
+					loaded.add(Loaded(uri, OrgFile.parse(found.path, storage.read(uri), settings)))
+				} catch (e: CancellationException) {
+					throw e
+				} catch (_: Exception) {
+					// Skip unreadable file; keep scheduling healthy ones.
+				}
+			}
 		}
-		schedule(context, files)
+		schedule(context, loaded, minNow)
 	}
 
-	private fun pending(context: Context, id: Int, alarm: Alarm?): PendingIntent {
+	private fun pending(context: Context, id: Int, alarm: Alarm?, atMillis: Long): PendingIntent {
 		val intent = Intent(context, AlarmReceiver::class.java)
 		alarm?.let {
+			intent.putExtra(EXTRA_ID, it.id)
+			intent.putExtra(EXTRA_AT_MILLIS, atMillis)
 			intent.putExtra(EXTRA_TITLE, it.title)
 			intent.putExtra(EXTRA_TEXT, "At ${TIME.format(it.start)}")
 		}
@@ -101,10 +175,14 @@ object Alarms {
 	}
 
 	fun post(context: Context, intent: Intent) {
-		val nm = context.getSystemService(NotificationManager::class.java)
+		val nm = context.getSystemService(NotificationManager::class.java) ?: return
 		nm.createNotificationChannel(NotificationChannel(CHANNEL, "Alarms", NotificationManager.IMPORTANCE_HIGH))
-		val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+		val launch = Intent(context, MainActivity::class.java).apply {
+			flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+		}
+		val open = PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 		val title = intent.getStringExtra(EXTRA_TITLE) ?: return
+		val id = intent.getIntExtra(EXTRA_ID, title.hashCode())
 		val n = Notification.Builder(context, CHANNEL)
 			.setSmallIcon(android.R.drawable.ic_popup_reminder)
 			.setContentTitle(title)
@@ -112,15 +190,24 @@ object Alarms {
 			.setContentIntent(open)
 			.setAutoCancel(true)
 			.build()
-		nm.notify(title.hashCode(), n)
+		nm.notify(id, n)
+	}
+
+	// Advances [now] past a just-fired alarm's scheduled time so slight early delivery cannot re-fire it.
+	internal fun minNowAfterFire(intent: Intent, now: LocalDateTime = LocalDateTime.now()): LocalDateTime {
+		val atMillis = intent.getLongExtra(EXTRA_AT_MILLIS, 0L)
+		if (atMillis <= 0L) return now
+		val fired = Instant.ofEpochMilli(atMillis).atZone(ZoneId.systemDefault()).toLocalDateTime().plusSeconds(1)
+		return if (fired.isAfter(now)) fired else now
 	}
 
 	// Runs [Alarms.scheduleFromDisk] off the main thread for the length of a receiver's goAsync.
-	fun rescheduleAsync(receiver: BroadcastReceiver, context: Context) {
+	fun rescheduleAsync(receiver: BroadcastReceiver, context: Context, minNow: LocalDateTime = LocalDateTime.now()) {
+		val appContext = context.applicationContext
 		val result = receiver.goAsync()
 		CoroutineScope(Dispatchers.IO).launch {
 			try {
-				scheduleFromDisk(context)
+				scheduleFromDisk(appContext, minNow)
 			} catch (_: Exception) {
 				// A folder w/o permission or a file gone: the next walk in the app schedules again.
 			} finally {
@@ -128,19 +215,54 @@ object Alarms {
 			}
 		}
 	}
+
+	private fun encode(alarms: List<Alarm>): String = JSONArray(
+		alarms.map { a ->
+			JSONObject()
+				.put("id", a.id)
+				.put("at", a.at.toString())
+				.put("start", a.start.toString())
+				.put("title", a.title)
+		},
+	).toString()
+
+	private fun decode(raw: String): List<Alarm> = runCatching {
+		val arr = JSONArray(raw)
+		(0 until arr.length()).mapNotNull { i ->
+			runCatching {
+				val o = arr.getJSONObject(i)
+				Alarm(
+					id = o.getInt("id"),
+					at = LocalDateTime.parse(o.getString("at")),
+					start = LocalDateTime.parse(o.getString("start")),
+					title = o.getString("title"),
+				)
+			}.getOrNull()
+		}
+	}.getOrDefault(emptyList())
 }
 
 // Posts an alarm, then sets the entry's next one.
 class AlarmReceiver : BroadcastReceiver() {
 	override fun onReceive(context: Context, intent: Intent) {
 		Alarms.post(context, intent)
-		Alarms.rescheduleAsync(this, context)
+		Alarms.rescheduleAsync(this, context, Alarms.minNowAfterFire(intent))
 	}
 }
 
-// Sets the alarms again after a reboot, which clears them.
+// Sets the alarms again after a reboot, app update, time/timezone change, or exact-alarm grant.
 class BootReceiver : BroadcastReceiver() {
 	override fun onReceive(context: Context, intent: Intent) {
-		if (intent.action == Intent.ACTION_BOOT_COMPLETED) Alarms.rescheduleAsync(this, context)
+		when (intent.action) {
+			Intent.ACTION_BOOT_COMPLETED,
+			Intent.ACTION_MY_PACKAGE_REPLACED,
+			Intent.ACTION_TIMEZONE_CHANGED,
+			Intent.ACTION_TIME_CHANGED,
+			AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+			-> {
+				Alarms.rescheduleCached(context)
+				Alarms.rescheduleAsync(this, context)
+			}
+		}
 	}
 }

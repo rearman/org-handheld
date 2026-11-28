@@ -1,6 +1,7 @@
 package com.rearman.orgpalm
 
 import com.rearman.orgpalm.org.Entry
+import com.rearman.orgpalm.org.Heading
 import com.rearman.orgpalm.org.OrgFile
 import java.time.LocalDate
 
@@ -50,11 +51,13 @@ object Filters {
 	)
 
 	// init.el's org-stuck-projects, '("+undertaking/-DONE-BELAYED" ("NEXT" "WAITING") nil ""): a
-	// project is a heading tagged undertaking whose state is neither DONE nor BELAYED, & it is stuck
-	// when no heading line of its subtree, its own included, starts w/ NEXT or WAITING.
+	// project is a heading tagged undertaking that is not in a done state (per file.keywords.done), &
+	// it is stuck when no heading line of its subtree, its own included, starts w/ NEXT or WAITING.
 	private const val PROJECT_TAG = "undertaking"
-	private val PROJECT_NOT = setOf("DONE", "BELAYED")
 	private val ACTIVE = listOf("NEXT", "WAITING")
+	private val ACTIVE_HEADING = Regex("""^\*+[ \t]+(${ACTIVE.joinToString("|") { Regex.escape(it) }})(?:[ \t]|$)""")
+	private val EFFORT_HM = Regex("""(\d+):(\d{2})""")
+	private val EFFORT_UNIT = Regex("""(\d+(?:\.\d+)?)\s*(min|h|d|w|m|y)""")
 
 	fun rows(block: Block, files: List<OrgFile>, today: LocalDate): BlockRows {
 		if (block.span > 0) {
@@ -70,10 +73,12 @@ object Filters {
 			}
 		}
 		if (!block.byTag) return BlockRows(block, rows.sortedByDescending { it.urgency }.map { null to it })
-		val order = compareBy<AgendaRow, String?>(nullsLast()) { lastTag(it.entry) }
-			.thenByDescending { it.priority }
-			.thenBy { effortMinutes(it.entry) ?: Int.MAX_VALUE }
-		return BlockRows(block, rows.sortedWith(order).map { lastTag(it.entry) to it })
+		// Precompute tag & effort once per row instead of inside the O(N log N) comparator.
+		val keyed = rows.map { row -> Triple(lastTag(row.entry), effortMinutes(row.entry) ?: Int.MAX_VALUE, row) }
+		val order = compareBy<Triple<String?, Int, AgendaRow>, String?>(nullsLast()) { it.first }
+			.thenByDescending { it.third.priority }
+			.thenBy { it.second }
+		return BlockRows(block, keyed.sortedWith(order).map { it.first to it.third })
 	}
 
 	// The tags view & todo list match: an open state if [Block.allTodo], a state among [Block.states],
@@ -85,12 +90,17 @@ object Filters {
 			(block.tags.isEmpty() || e.allTags.any { it in block.tags }) &&
 			(block.categories.isEmpty() || e.category in block.categories)
 
+	private fun hasActive(doc: com.rearman.orgpalm.org.OrgDocument, h: Heading): Boolean {
+		if (ACTIVE_HEADING.containsMatchIn(doc.lines[h.start].text)) return true
+		for (child in h.children) if (hasActive(doc, child)) return true
+		return false
+	}
+
 	private fun stuck(file: OrgFile, e: Entry): Boolean {
-		if (PROJECT_TAG !in e.allTags || e.state in PROJECT_NOT) return false
+		if (PROJECT_TAG !in e.allTags || e.done) return false
 		val doc = file.document
 		val h = doc.headings.firstOrNull { it.start == e.anchor.lineIndex } ?: return false
-		val active = Regex("""^\*+[ \t]+(${ACTIVE.joinToString("|") { Regex.escape(it) }})(?:[ \t]|$)""")
-		return doc.headings.none { it.start >= h.start && it.start < h.subtreeEnd && active.containsMatchIn(doc.lines[it.start].text) }
+		return !hasActive(doc, h)
 	}
 
 	// The tag that org-cmp-tag compares: the last of the entry's tags, inherited ones first. Limit: Org
@@ -103,12 +113,16 @@ object Filters {
 	// org-agenda-sort-noeffort-is-high gives it.
 	fun effortMinutes(e: Entry): Int? {
 		val v = e.property("Effort")?.trim() ?: return null
-		Regex("""(\d+):(\d{2})""").matchEntire(v)?.let { return it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() }
+		EFFORT_HM.matchEntire(v)?.let {
+			val hours = it.groupValues[1].toIntOrNull() ?: return null
+			val mins = it.groupValues[2].toIntOrNull() ?: return null
+			return hours * 60 + mins
+		}
 		v.toIntOrNull()?.let { return it }
 		var total = 0.0
 		var any = false
-		for (m in Regex("""(\d+(?:\.\d+)?)\s*(min|h|d|w|m|y)""").findAll(v)) {
-			val n = m.groupValues[1].toDouble()
+		for (m in EFFORT_UNIT.findAll(v)) {
+			val n = m.groupValues[1].toDoubleOrNull() ?: continue
 			total += n * when (m.groupValues[2]) {
 				"min" -> 1
 				"h" -> 60
@@ -119,6 +133,6 @@ object Filters {
 			}
 			any = true
 		}
-		return if (any) total.toInt() else null
+		return if (any && total <= Int.MAX_VALUE) total.toInt() else null
 	}
 }

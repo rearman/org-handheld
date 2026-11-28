@@ -128,6 +128,7 @@ data class Timestamp(
 	// 365.25, an hour 1/24, rounded down.
 	private fun delayDays(): Long {
 		val m = warning?.let { DELAY.find(it) } ?: return 0
+		val count = m.groupValues[1].toLongOrNull() ?: return 0
 		val factor = when (m.groupValues[2]) {
 			"w" -> 7.0
 			"m" -> 30.4
@@ -135,7 +136,7 @@ data class Timestamp(
 			"h" -> 0.041667
 			else -> 1.0
 		}
-		return Math.floor(m.groupValues[1].toLong() * factor).toLong()
+		return Math.floor(count * factor).toLong()
 	}
 
 	// The repeats in [from, to]. A month or year repeat adds whole months to the first of the start
@@ -263,6 +264,7 @@ data class Timestamp(
 					}
 					rp != null && repeater == null -> repeater = rp
 					WARNING.matches(tok) && warning == null -> {
+						if (DELAY.find(tok)?.groupValues?.get(1)?.toLongOrNull() == null) return null
 						warning = tok
 						warningFirst = repeater == null
 					}

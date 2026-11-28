@@ -49,19 +49,23 @@ class OrgDocument private constructor(val bom: Boolean, val lines: List<Line>) {
 		offsets[0] = if (bom) 1 else 0
 		for (i in lines.indices) offsets[i + 1] = offsets[i] + lines[i].text.length + lines[i].eol.length
 		val starts = lines.indices.filter { headingLevel(lines[it].text) > 0 }
+		val levels = IntArray(starts.size) { headingLevel(lines[starts[it]].text) }
+		val subtreeEnds = IntArray(starts.size) { lines.size }
+		val pending = ArrayDeque<Int>()
+		for (k in starts.indices) {
+			while (pending.isNotEmpty() && levels[pending.last()] >= levels[k]) {
+				subtreeEnds[pending.removeLast()] = starts[k]
+			}
+			pending.addLast(k)
+		}
 		val all = ArrayList<Heading>(starts.size)
 		val top = ArrayList<Heading>()
 		val stack = ArrayDeque<Heading>()
-		for ((k, s) in starts.withIndex()) {
-			val level = headingLevel(lines[s].text)
+		for (k in starts.indices) {
+			val s = starts[k]
+			val level = levels[k]
 			val end = if (k + 1 < starts.size) starts[k + 1] else lines.size
-			var subtreeEnd = lines.size
-			for (j in k + 1 until starts.size) {
-				if (headingLevel(lines[starts[j]].text) <= level) {
-					subtreeEnd = starts[j]
-					break
-				}
-			}
+			val subtreeEnd = subtreeEnds[k]
 			val h = Heading(level, s, end, subtreeEnd, offsets[s], offsets[end], offsets[subtreeEnd])
 			while (stack.isNotEmpty() && stack.last().level >= level) stack.removeLast()
 			val parent = stack.lastOrNull()
@@ -229,7 +233,7 @@ class Section private constructor(
 			while (end < lines.size && OrgDocument.headingLevel(lines[end].text) == 0) end++
 			var i = start + 1
 			var planning: Int? = null
-			if (i < end && PLANNING_LINE.containsMatchIn(lines[i].text)) {
+			if (i < end && PLANNING_LINE.containsMatchIn(lines[i].text) && PlanKey.ANY.containsMatchIn(lines[i].text)) {
 				planning = i
 				i++
 			}

@@ -27,11 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 // A block as the editor holds it: each set as the text typed, words split on save.
 private data class BlockDraft(
@@ -78,17 +80,31 @@ private data class FilterDraft(val name: String, val blocks: List<BlockDraft>)
 // tag". Save on the list stores them all; a filter w/o a name is dropped.
 @Composable
 fun FilterEditor(model: AppModel, onDone: () -> Unit) {
-	val drafts = remember { mutableStateListOf<FilterDraft>().apply { addAll(model.filters.value.map { f -> FilterDraft(f.name, f.blocks.map { BlockDraft.of(it) }) }) } }
-	var opened by remember { mutableStateOf<Int?>(null) }
-	val fi = opened
+	val storedFilters by model.filters.collectAsStateWithLifecycle()
+	val initial = storedFilters ?: return
+	val drafts = remember(initial) { mutableStateListOf<FilterDraft>().apply { addAll(initial.map { f -> FilterDraft(f.name, f.blocks.map { BlockDraft.of(it) }) }) } }
+	var opened by rememberSaveable { mutableStateOf<Int?>(null) }
+	var error by remember { mutableStateOf<String?>(null) }
+	val fi = opened?.takeIf { it in drafts.indices }
 	if (fi == null) {
+		val builtInNames = remember { Filters.BUILT_IN.map { it.name }.toSet() }
 		FilterList(
 			drafts,
-			onOpen = { opened = it },
-			onAdd = { drafts.add(FilterDraft("", listOf(BlockDraft()))); opened = drafts.lastIndex },
+			error = error,
+			onOpen = { error = null; opened = it },
+			onAdd = { error = null; drafts.add(FilterDraft("", listOf(BlockDraft()))); opened = drafts.lastIndex },
 			onSave = {
-				model.saveFilters(drafts.filter { it.name.isNotBlank() }.map { d -> SavedFilter(d.name.trim(), d.blocks.map { it.block() }) })
-				onDone()
+				val trimmed = drafts.map { it.copy(name = it.name.trim()) }
+				val blank = trimmed.any { it.name.isEmpty() }
+				val clash = trimmed.firstOrNull { it.name in builtInNames }?.name
+				when {
+					blank -> error = "Every filter needs a name (or delete the unnamed filter)."
+					clash != null -> error = "\"$clash\" is a built-in filter name; pick another."
+					else -> {
+						model.saveFilters(trimmed.map { d -> SavedFilter(d.name, d.blocks.map { it.block() }) })
+						onDone()
+					}
+				}
 			},
 			onCancel = onDone,
 		)
@@ -100,7 +116,7 @@ fun FilterEditor(model: AppModel, onDone: () -> Unit) {
 
 // The filters by name, each w/ the headers of its blocks beneath.
 @Composable
-private fun FilterList(drafts: List<FilterDraft>, onOpen: (Int) -> Unit, onAdd: () -> Unit, onSave: () -> Unit, onCancel: () -> Unit) {
+private fun FilterList(drafts: List<FilterDraft>, error: String?, onOpen: (Int) -> Unit, onAdd: () -> Unit, onSave: () -> Unit, onCancel: () -> Unit) {
 	Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 		Column {
 			drafts.forEachIndexed { fi, f ->
@@ -112,6 +128,7 @@ private fun FilterList(drafts: List<FilterDraft>, onOpen: (Int) -> Unit, onAdd: 
 				HorizontalDivider()
 			}
 		}
+		error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 		OutlinedButton(onClick = onAdd) { Text("Add filter") }
 		Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 			Button(onClick = onSave) { Text("Save filters") }

@@ -41,9 +41,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -94,41 +96,36 @@ private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun App(model: AppModel = viewModel()) {
-	val folders by model.folders.collectAsStateWithLifecycle()
+	val foldersState by model.folders.collectAsStateWithLifecycle()
 	val loaded by model.loaded.collectAsStateWithLifecycle()
 	val files = remember(loaded) { loaded.map { it.file } }
 	val error by model.error.collectAsStateWithLifecycle()
-	val filters by model.filters.collectAsStateWithLifecycle()
-	var showSettings by rememberSaveable { mutableStateOf(false) }
-	var level by rememberSaveable { mutableStateOf(Level.AGENDA) }
+	val filtersState by model.filters.collectAsStateWithLifecycle()
+	val filters = filtersState ?: Filters.STARTING
+	val today by model.today.collectAsStateWithLifecycle()
+
+	var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Timeline(Level.AGENDA)) }
+	val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Route>() }
 	var focus by rememberSaveable { mutableStateOf(LocalDate.now()) }
 	var editing by remember { mutableStateOf<Place?>(null) }
 	var capturing by remember { mutableStateOf(false) }
-	var filter by rememberSaveable { mutableStateOf<String?>(null) }
 	var reveal by remember { mutableStateOf<Place?>(null) }
 
-	// The views shown before this one, as view(), the last on top. Each change of the settings page,
-	// the view, or the level pushes the view left; the back button or gesture pops it & shows it
-	// again, & on the first view the app closes as before.
-	val history = rememberSaveable(saver = HistorySaver) { mutableStateListOf<String>() }
-	val current = view(showSettings, filter, level)
-	var shown by rememberSaveable { mutableStateOf(current) }
-	var popping by remember { mutableStateOf(false) }
-	LaunchedEffect(current) {
-		if (current != shown) {
-			if (popping) popping = false else history.add(shown)
-			shown = current
+	fun navigate(to: Route) {
+		if (to != route) {
+			backStack.add(route)
+			route = to
 		}
 	}
-	BackHandler(enabled = history.isNotEmpty()) {
-		// A filter's name may hold a bar, so the marks split at the first bar & the last.
-		val v = history.removeAt(history.lastIndex)
-		popping = true
-		showSettings = v.substringBefore('|') == "S"
-		filter = v.substringAfter('|').substringBeforeLast('|').ifEmpty { null }
-		level = Level.valueOf(v.substringAfterLast('|'))
-		reveal = null
+
+	fun popBack() {
+		if (backStack.isNotEmpty()) {
+			route = backStack.removeAt(backStack.lastIndex)
+			reveal = null
+		}
 	}
+
+	BackHandler(enabled = backStack.isNotEmpty()) { popBack() }
 	val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let { model.addFolder(it) } }
 
 	// Alarms post through a notification, which API 33 & up asks the user to allow.
@@ -144,7 +141,23 @@ private fun App(model: AppModel = viewModel()) {
 	// On start & on each return to the front.
 	LifecycleEventEffect(Lifecycle.Event.ON_START) { model.walk() }
 
-	val settingsShown = showSettings || folders.isEmpty()
+	val folders = foldersState
+	if (folders == null) {
+		// Wait for DataStore to emit folders so SettingsScreen doesn't flash on cold start.
+		Scaffold {}
+		return
+	}
+
+	// If the currently open saved filter was deleted, fall back cleanly to the timeline.
+	val activeSaved = (route as? Route.Filter)?.let { r ->
+		val pool = if (r.builtIn) Filters.BUILT_IN else filters
+		pool.firstOrNull { it.name == r.name }
+	}
+	val effectiveRoute = if (route is Route.Filter && activeSaved == null) Route.Timeline(Level.AGENDA) else route
+	val forcedSettings = folders.isEmpty()
+	val settingsShown = forcedSettings || effectiveRoute == Route.Settings
+	val timelineLevel = (effectiveRoute as? Route.Timeline)?.level ?: Level.AGENDA
+
 	Scaffold(
 		topBar = {
 			TopAppBar(
@@ -152,12 +165,21 @@ private fun App(model: AppModel = viewModel()) {
 				title = {
 					when {
 						settingsShown -> Text("Settings")
-						filter == null -> DateBar(level, focus) { focus = it }
+						effectiveRoute is Route.Timeline -> DateBar(effectiveRoute.level, focus, today) { focus = it }
 					}
 				},
 				actions = {
-					if (!settingsShown) ViewsMenu(filter, filters) { filter = it; reveal = null }
-					TextButton(onClick = { showSettings = !showSettings }) { Text(if (showSettings) "Done" else "Settings") }
+					if (!settingsShown) {
+						ViewsMenu(effectiveRoute, filters) { picked ->
+							reveal = null
+							navigate(picked)
+						}
+					}
+					if (!forcedSettings) {
+						TextButton(onClick = { if (effectiveRoute == Route.Settings) popBack() else navigate(Route.Settings) }) {
+							Text(if (effectiveRoute == Route.Settings) "Done" else "Settings")
+						}
+					}
 				},
 			)
 		},
@@ -170,14 +192,28 @@ private fun App(model: AppModel = viewModel()) {
 			if (settingsShown) {
 				SettingsScreen(model, folders) { pick.launch(null) }
 			} else {
-				val open = { row: AgendaRow -> editing = Place(row.file, row.entry) }
-				val show = { row: AgendaRow -> reveal = Place(row.file, row.entry); filter = OUTLINE }
-				val saved = (Filters.BUILT_IN + filters).firstOrNull { FILTER + it.name == filter }
-				when {
-					filter == EDIT_FILTERS -> FilterEditor(model) { filter = null }
-					filter == OUTLINE -> OutlineTree(files, Modifier.fillMaxSize(), null, bodies = true, reveal = reveal) { file, e -> editing = Place(file, e) }
-					saved != null -> FilterView(files, saved, open, show)
-					else -> Timeline(files, level, { level = it }, focus, { focus = it }, open, show)
+				val placeOf = { row: AgendaRow ->
+					loaded.firstOrNull { it.file === row.file }?.let { Place(it.uri, it.file, row.entry) }
+				}
+				val open = { row: AgendaRow -> placeOf(row)?.let { editing = it } }
+				val show = { row: AgendaRow ->
+					placeOf(row)?.let {
+						reveal = it
+						navigate(Route.Outline)
+					}
+				}
+				when (effectiveRoute) {
+					Route.EditFilters -> FilterEditor(model) {
+						if (backStack.isNotEmpty()) popBack() else route = Route.Timeline(Level.AGENDA)
+					}
+					Route.Outline -> OutlineTree(loaded, Modifier.fillMaxSize(), null, bodies = true, reveal = reveal) { item, e ->
+						editing = Place(item.uri, item.file, e)
+					}
+					is Route.Filter -> activeSaved?.let { saved ->
+						key(saved.name) { FilterView(files, saved, today, open, show) }
+					}
+					is Route.Timeline -> Timeline(files, timelineLevel, { navigate(Route.Timeline(it)) }, focus, { focus = it }, today, open, show)
+					Route.Settings -> SettingsScreen(model, folders) { pick.launch(null) }
 				}
 			}
 		}
@@ -195,13 +231,18 @@ private val TIME = DateTimeFormatter.ofPattern("HH:mm")
 fun AgendaList(agenda: Agenda, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
 	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
 		for (day in agenda.days) {
-			item(key = day.date.toString()) {
+			val dayKey = day.date.toString()
+			item(key = "day:$dayKey") {
 				Header("${DAY.format(day.date)}, ${DATE.format(day.date)}")
 			}
-			items(day.rows) { AgendaLine(it, onOpen, onShow) }
+			items(day.rows.size, key = { idx -> "day:$dayKey:${day.rows[idx].file.path}:${day.rows[idx].entry.anchor.lineIndex}:$idx" }) { idx ->
+				AgendaLine(day.rows[idx], onOpen, onShow)
+			}
 		}
 		item(key = "todo") { Header("All TODO entries") }
-		items(agenda.todos) { AgendaLine(it, onOpen, onShow) }
+		items(agenda.todos.size, key = { idx -> "todo:${agenda.todos[idx].file.path}:${agenda.todos[idx].entry.anchor.lineIndex}:$idx" }) { idx ->
+			AgendaLine(agenda.todos[idx], onOpen, onShow)
+		}
 	}
 }
 
@@ -261,52 +302,97 @@ fun AgendaLine(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) 
 
 // A saved filter's blocks, each under its header; a byTag block heads each tag's rows w/ the tag.
 @Composable
-fun FilterView(files: List<OrgFile>, filter: SavedFilter, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
-	val today = LocalDate.now()
+fun FilterView(files: List<OrgFile>, filter: SavedFilter, today: LocalDate, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
 	val blocks = remember(files, filter, today) { filter.blocks.map { Filters.rows(it, files, today) } }
-	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
+	val flat = remember(blocks) {
+		val out = ArrayList<FilterItem>()
 		blocks.forEachIndexed { i, b ->
-			item(key = "block$i") { Header(b.block.header) }
+			out += FilterItem.BlockHeader("block:$i", b.block.header)
 			var last: String? = null
-			for ((n, pair) in b.rows.withIndex()) {
-				val (group, row) = pair
+			b.rows.forEachIndexed { n, (group, row) ->
 				if (b.block.byTag && (n == 0 || group != last)) {
-					val label = group ?: "(no tag)"
-					item(key = "block$i-group$n") {
-						Text(label, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge)
-					}
+					out += FilterItem.GroupHeader("block:$i:group:$n", group ?: "(no tag)")
 				}
 				last = group
-				item(key = "block$i-row$n") { AgendaLine(row, onOpen, onShow) }
+				out += FilterItem.RowItem("block:$i:row:$n", row)
+			}
+		}
+		out
+	}
+	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
+		items(flat, key = { it.key }) { item ->
+			when (item) {
+				is FilterItem.BlockHeader -> Header(item.text)
+				is FilterItem.GroupHeader -> Text(item.label, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge)
+				is FilterItem.RowItem -> AgendaLine(item.row, onOpen, onShow)
 			}
 		}
 	}
 }
 
-// A view, as the history keeps it: the settings mark, the view of the menu, & the level.
-private fun view(settings: Boolean, filter: String?, level: Level): String =
-	listOf(if (settings) "S" else "", filter ?: "", level.name).joinToString("|")
+private sealed class FilterItem(val key: String) {
+	class BlockHeader(key: String, val text: String) : FilterItem(key)
+	class GroupHeader(key: String, val label: String) : FilterItem(key)
+	class RowItem(key: String, val row: AgendaRow) : FilterItem(key)
+}
 
-private val HistorySaver = listSaver<SnapshotStateList<String>, String>(
-	save = { it.toList() },
-	restore = { it.toMutableStateList() },
+private sealed interface Route {
+	data class Timeline(val level: Level) : Route
+	data object Outline : Route
+	data class Filter(val name: String, val builtIn: Boolean) : Route
+	data object EditFilters : Route
+	data object Settings : Route
+}
+
+private fun encodeRoute(r: Route): String = when (r) {
+	is Route.Timeline -> "T:${r.level.name}"
+	Route.Outline -> "O"
+	is Route.Filter -> (if (r.builtIn) "B:" else "F:") + r.name
+	Route.EditFilters -> "E"
+	Route.Settings -> "S"
+}
+
+private fun decodeRoute(s: String): Route = when {
+	s.startsWith("T:") -> Route.Timeline(runCatching { Level.valueOf(s.removePrefix("T:")) }.getOrDefault(Level.AGENDA))
+	s == "O" -> Route.Outline
+	s.startsWith("B:") -> Route.Filter(s.removePrefix("B:"), builtIn = true)
+	s.startsWith("F:") -> Route.Filter(s.removePrefix("F:"), builtIn = false)
+	s == "E" -> Route.EditFilters
+	s == "S" -> Route.Settings
+	else -> Route.Timeline(Level.AGENDA)
+}
+
+private val RouteSaver = Saver<Route, String>(
+	save = { encodeRoute(it) },
+	restore = { decodeRoute(it) },
 )
 
-// The views of the overflow menu besides the timeline; a saved filter goes by FILTER & its name, so
-// that no filter's name can clash w/ another view.
-private const val OUTLINE = "Outline"
-private const val EDIT_FILTERS = "Edit filters"
-private const val FILTER = "filter:"
+private val BackStackSaver = listSaver<SnapshotStateList<Route>, String>(
+	save = { it.map(::encodeRoute) },
+	restore = { it.map(::decodeRoute).toMutableStateList() },
+)
 
 // The overflow menu: the timeline, the outline browser, a saved or built-in filter, or the filter editor.
 @Composable
-private fun ViewsMenu(current: String?, filters: List<SavedFilter>, onPick: (String?) -> Unit) {
+private fun ViewsMenu(current: Route, filters: List<SavedFilter>, onPick: (Route) -> Unit) {
 	var open by remember { mutableStateOf(false) }
-	TextButton(onClick = { open = true }) { Text(current?.removePrefix(FILTER) ?: "Timeline") }
+	val label = when (current) {
+		is Route.Timeline -> "Timeline"
+		Route.Outline -> "Outline"
+		is Route.Filter -> current.name
+		Route.EditFilters -> "Edit filters"
+		Route.Settings -> "Settings"
+	}
+	TextButton(onClick = { open = true }) { Text(label) }
 	DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-		DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(null); open = false })
-		DropdownMenuItem(text = { Text(OUTLINE) }, onClick = { onPick(OUTLINE); open = false })
-		for (f in Filters.BUILT_IN + filters) DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(FILTER + f.name); open = false })
-		DropdownMenuItem(text = { Text(EDIT_FILTERS) }, onClick = { onPick(EDIT_FILTERS); open = false })
+		DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(Route.Timeline(Level.AGENDA)); open = false })
+		DropdownMenuItem(text = { Text("Outline") }, onClick = { onPick(Route.Outline); open = false })
+		for (f in Filters.BUILT_IN) {
+			DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = true)); open = false })
+		}
+		for (f in filters) {
+			DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = false)); open = false })
+		}
+		DropdownMenuItem(text = { Text("Edit filters") }, onClick = { onPick(Route.EditFilters); open = false })
 	}
 }

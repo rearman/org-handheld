@@ -16,29 +16,35 @@ data class Found(val id: String, val path: String, val stamp: Stamp)
 data class Folder(val uri: String, val recursive: Boolean)
 
 object Walk {
-	// The .org files under the folder [root]: its own, & w/ [recursive] those of its subfolders at any
-	// depth. A name that begins w/ a dot is skipped, file or folder, as org-agenda-file-regexp skips a
-	// dot-file. [children] lists a folder by its document id. The files come sorted by path, as
+	// Cap recursion depth to guard against symlink cycles or pathological trees in SAF providers.
+	const val MAX_DEPTH = 64
+
+	// The .org files under the folder [root]: its own, & w/ [recursive] those of its subfolders up to
+	// [maxDepth]. A name that begins w/ a dot is skipped, file or folder, as org-agenda-file-regexp
+	// skips a dot-file. [children] lists a folder by its document id. Visited folder IDs are tracked so
+	// symlink cycles cannot cause a StackOverflowError. The files come sorted by path, as
 	// directory-files sorts a folder of org-agenda-files.
-	fun orgFiles(root: String, recursive: Boolean, children: (String) -> List<Doc>): List<Found> {
+	fun orgFiles(root: String, recursive: Boolean, maxDepth: Int = MAX_DEPTH, children: (String) -> List<Doc>): List<Found> {
 		val out = ArrayList<Found>()
-		fun visit(id: String, prefix: String) {
+		val visited = HashSet<String>()
+		fun visit(id: String, prefix: String, depth: Int) {
+			if (depth > maxDepth || !visited.add(id)) return
 			for (d in children(id)) {
 				when {
 					d.name.startsWith(".") -> {}
-					d.folder -> if (recursive) visit(d.id, prefix + d.name + "/")
+					d.folder -> if (recursive) visit(d.id, prefix + d.name + "/", depth + 1)
 					d.name.endsWith(".org") -> out.add(Found(d.id, prefix + d.name, d.stamp))
 				}
 			}
 		}
-		visit(root, "")
+		visit(root, "", 0)
 		return out.sortedBy { it.path }
 	}
 }
 
-// The parsed files of the walk, one per document key (its URI), each w/ the stamp at which it was read.
+// The parsed files of the walk, one per document key (its URI), each w/ the stamp & path at which it was read.
 class FileCache<K> {
-	private class Held(val stamp: Stamp, val file: OrgFile)
+	private class Held(val path: String, val stamp: Stamp, val file: OrgFile)
 
 	@Volatile
 	private var held: Map<K, Held> = emptyMap()
@@ -57,14 +63,22 @@ class FileCache<K> {
 		held = emptyMap()
 	}
 
-	// Brings the cache to [found]: reads a file that is new or whose size or time changed, keeps the
-	// rest as they are, & drops a file that the walk no longer found.
-	fun refresh(found: Map<K, Found>, read: (K, Found) -> OrgFile) {
+	// Brings the cache to [found]: reads a file that is new, whose path changed, whose size or time
+	// changed, or whose provider reports unknown metadata (< 0). Keeps the rest as they are, drops
+	// files no longer found, & skips files for which [read] returns null (keeping prior cache if any).
+	fun refresh(found: Map<K, Found>, read: (K, Found) -> OrgFile?) {
 		val old = held
 		val next = LinkedHashMap<K, Held>()
 		for ((key, f) in found) {
 			val had = old[key]
-			next[key] = if (had != null && had.stamp == f.stamp) had else Held(f.stamp, read(key, f))
+			val validStamp = f.stamp.size >= 0 && f.stamp.modified >= 0
+			if (had != null && validStamp && had.stamp == f.stamp && had.path == f.path) {
+				next[key] = had
+			} else {
+				val parsed = read(key, f)
+				if (parsed != null) next[key] = Held(f.path, f.stamp, parsed)
+				else if (had != null) next[key] = had
+			}
 		}
 		held = next
 	}

@@ -44,8 +44,9 @@ sealed interface Edit {
 	// or first, right after the parent's own section (atop the file's first heading).
 	data class Insert(val parent: Anchor?, val changes: List<FieldChange>) : Edit
 
-	// The heading at [anchor] removed w/ its whole subtree.
-	data class Delete(val anchor: Anchor) : Edit
+	// The heading at [anchor] removed w/ its whole subtree. When [subtreeText] is given, the whole
+	// subtree must match it unchanged, lest a concurrent edit to a child in Emacs be lost.
+	data class Delete(val anchor: Anchor, val subtreeText: String? = null) : Edit
 
 	// The subtree at [anchor] moved within its file under [target], its stars shifted to one level
 	// below the target, as org-refile moves it, placed per OrgSettings.refilePosition; at level 1 when
@@ -102,11 +103,42 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 		val h = locate(file, edit.anchor) ?: return WriteResult.Conflict
 		val entry = file.entry(h)
 		if (locked(entry, edit.changes)) return WriteResult.Locked
-		val state = edit.changes.filterIsInstance<FieldChange.State>().lastOrNull()
-		if (state != null) file.blocker(h, entry.state, state.keyword)?.let { return WriteResult.Blocked(it) }
+		validateChanges(file, h, entry.state, edit.changes)?.let { return it }
 		val buf = Buffer(file)
 		buf.applyChanges(h.start, edit.changes)
 		return WriteResult.Written(buf.render(), h.start)
+	}
+
+	// Checks data-dependent refusals ere mutating the buffer, returning Blocked instead of throwing.
+	private fun validateChanges(file: OrgFile, h: Heading?, oldState: String?, changes: List<FieldChange>): WriteResult.Blocked? {
+		for (c in changes) {
+			when (c) {
+				is FieldChange.State -> {
+					if (c.keyword != null && c.keyword !in file.keywords.all) {
+						return WriteResult.Blocked("Not a TODO keyword of this file: ${c.keyword}")
+					}
+				}
+				is FieldChange.Priority -> {
+					if (c.value != null && c.value !in file.priorities.values) {
+						return WriteResult.Blocked("Not a priority of this file: ${c.value}")
+					}
+				}
+				else -> {}
+			}
+		}
+		val state = changes.filterIsInstance<FieldChange.State>().lastOrNull()
+		if (state != null && h != null) {
+			file.blocker(h, oldState, state.keyword)?.let { return WriteResult.Blocked(it) }
+			val nowDone = file.keywords.isDone(state.keyword) && !file.keywords.isDone(oldState)
+			if (nowDone && state.keyword != null) {
+				val repeating = Buffer(file).repeatingStamps(h.start)
+				val repeats = (repeating.firstOrNull()?.repeater?.value ?: 0) > 0
+				if (repeats && repeating.any { it.repeater?.unit == RepeatUnit.HOUR && it.start == null }) {
+					return WriteResult.Blocked("Cannot repeat in hours w/o a time")
+				}
+			}
+		}
+		return null
 	}
 
 	// True when a change sets a planning keyword whose stamp does not parse.
@@ -120,6 +152,7 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 	private fun insert(file: OrgFile, edit: Edit.Insert): WriteResult {
 		val parent = edit.parent?.let { locate(file, it) ?: return WriteResult.Conflict }
+		validateChanges(file, null, null, edit.changes)?.let { return it }
 		val buf = Buffer(file)
 		val level = (parent?.level ?: 0) + 1
 		val start = if (file.settings.capturePosition == Position.FIRST) buf.prependHeading(parent, level) else buf.appendHeading(parent, level)
@@ -129,6 +162,10 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 	private fun delete(file: OrgFile, edit: Edit.Delete): WriteResult {
 		val h = locate(file, edit.anchor) ?: return WriteResult.Conflict
+		if (edit.subtreeText != null) {
+			val now = file.document.lines.subList(h.start, h.subtreeEnd).joinToString("\n") { it.text }
+			if (now != edit.subtreeText) return WriteResult.Conflict
+		}
 		val buf = Buffer(file)
 		buf.lines.subList(h.start, h.subtreeEnd).clear()
 		return WriteResult.Written(buf.render(), h.start)
@@ -139,11 +176,13 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 	private fun refile(file: OrgFile, edit: Edit.Refile): WriteResult {
 		val h = locate(file, edit.anchor) ?: return WriteResult.Conflict
 		val target = edit.target?.let { locate(file, it) ?: return WriteResult.Conflict }
-		require(target == null || target.start < h.start || target.start >= h.subtreeEnd) { "Cannot refile a subtree into itself" }
+		if (target != null && target.start >= h.start && target.start < h.subtreeEnd) {
+			return WriteResult.Blocked("Cannot refile a subtree into itself")
+		}
 		val cut = Buffer(file)
 		val span = cut.lines.subList(h.start, h.subtreeEnd).toList()
 		cut.lines.subList(h.start, h.subtreeEnd).clear()
-		val rest = OrgFile.parse(file.path, cut.render(), settings)
+		val rest = OrgFile.parse(file.path, cut.render(), file.settings)
 		val targetStart = target?.let { if (it.start > h.start) it.start - span.size else it.start }
 		val moved = rest.document.headings.firstOrNull { it.start == targetStart }
 		return pasteSubtree(rest, moved, span, h.level)
@@ -266,8 +305,8 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 			is FieldChange.Tags -> 2
 			is FieldChange.Scheduled -> 3
 			is FieldChange.Deadline -> 4
-			is FieldChange.State -> 5
-			is FieldChange.Property -> 6
+			is FieldChange.Property -> 5
+			is FieldChange.State -> 6
 			is FieldChange.Timestamps -> 7
 			is FieldChange.Body -> 8
 		}
@@ -340,8 +379,11 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 		// them, and so do those of the pasted heading, which org-refile aligns.
 		fun paste(at: Int, span: List<Line>, delta: Int) {
 			val moved = span.map { line ->
-				val level = OrgDocument.headingLevel(line.text)
-				val text = if (level == 0 || delta == 0) line.text else "*".repeat(level + delta) + line.text.substring(level)
+				// A line cut from a mixed-EOL file may carry a trailing '\r' in text; strip it ere
+				// writing w/ CRLF so we never produce "\r\r\n".
+				val raw = if (eol == "\r\n") line.text.removeSuffix("\r") else line.text
+				val level = OrgDocument.headingLevel(raw)
+				val text = if (level == 0 || delta == 0) raw else "*".repeat(level + delta) + raw.substring(level)
 				Line(text, eol)
 			}
 			if (at > 0) ensureEol(at - 1)
@@ -471,6 +513,8 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 		// The active timestamps of the entry that carry a repeater (habits too), in file order: those
 		// that org-repeat-re finds.
+		fun repeatingStamps(hi: Int): List<Timestamp> = repeating(hi)
+
 		private fun repeating(hi: Int): List<Timestamp> {
 			val s = section(hi)
 			return (s.start until s.end).flatMap { i ->
@@ -773,9 +817,9 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 			var s = section(hi)
 			val cur = s.property(lines, key)
 			val clean = value?.let { FormText.oneLine(it) }
-			if (cur?.value == clean) return
 			if (clean == null) {
 				val doomed = s.properties(lines).filter { it.key.equals(key, true) || it.key.equals("$key+", true) }
+				if (doomed.isEmpty()) return
 				for (p in doomed.asReversed()) lines.removeAt(p.index)
 				s = section(hi)
 				val open = s.drawerStart
@@ -783,6 +827,7 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 				if (open != null && close != null && close - open == 1) lines.subList(open, close + 1).clear()
 				return
 			}
+			if (cur?.value == clean) return
 			val formatted = String.format(Locale.ROOT, "%-10s %s", ":$key:", clean).trim { OrgDocument.isBlankChar(it) }
 			if (cur != null) {
 				setText(cur.index, formatted)
@@ -804,9 +849,16 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 		// The leading stamp lines of the body (an event's timestamps): only the lines whose values change
 		// are rewritten. The lines that open and close the list unchanged stay byte for byte, and the
-		// rest is replaced; w/o stamp lines, the new ones go at the start of the body.
+		// rest is replaced; w/o event stamp lines (including non-event stamps such as habits, hourly
+		// repeaters, or multiple non-weekly stamps), the new ones go ahead of the body so existing lines
+		// are never clobbered.
 		private fun setTimestamps(hi: Int, stamps: List<Timestamp>) {
 			val s = section(hi)
+			if (!s.isEvent(lines)) {
+				if (stamps.isEmpty()) return
+				replace(s.bodyStart, s.bodyStart, stamps.map { it.format() })
+				return
+			}
 			val current = s.stamps(lines)
 			if (current == stamps) return
 			var head = 0
