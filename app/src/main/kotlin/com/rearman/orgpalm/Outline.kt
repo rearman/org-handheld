@@ -12,22 +12,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rearman.orgpalm.org.Entry
+import kotlinx.coroutines.flow.first
 
 // One line of the tree: a file's name, a heading, or a heading's body.
 private sealed class Line(val key: String) {
-	class FileName(key: String, val item: Loaded, val isOpen: Boolean) : Line(key)
-	class Heading(key: String, val item: Loaded, val index: Int, val entry: Entry, val toggles: Boolean, val isOpen: Boolean) : Line(key)
-	class Body(key: String, val entry: Entry) : Line(key)
+	class FileName(key: String, val fileKey: String, val item: Loaded, val isOpen: Boolean) : Line(key)
+	class Heading(
+		key: String,
+		val fileKey: String,
+		val headingKey: String,
+		val displayTitle: String,
+		val item: Loaded,
+		val index: Int,
+		val entry: Entry,
+		val toggles: Boolean,
+		val isOpen: Boolean,
+	) : Line(key)
+	class Body(key: String, val entry: Entry, val trimmedBody: String) : Line(key)
 }
 
 // The outline browser (PLAN.md phase 7): each file, & its headings as a collapsible tree. A file opens
@@ -47,44 +61,47 @@ fun OutlineTree(
 ) {
 	// Open files & headings, keyed by document URI string & by URI string + heading line index.
 	val open = rememberSaveable(saver = OpenSaver) { mutableStateMapOf<String, Boolean>().apply { reveal?.let { putAll(pathTo(it)) } } }
-	val openSnapshot = open.toMap()
-	val lines = remember(loaded, openSnapshot, bodies) {
-		val out = ArrayList<Line>()
-		for (item in loaded) {
-			val fileKey = item.uri.toString()
-			val fileOpen = openSnapshot[fileKey] == true
-			out += Line.FileName("f:$fileKey", item, fileOpen)
-			if (!fileOpen) continue
-			val entries = item.file.entries
-			// Show an entry when every ancestor is open: track the level below which entries hide.
-			var hideBelow = Int.MAX_VALUE
-			entries.forEachIndexed { i, e ->
-				if (e.level > hideBelow) return@forEachIndexed
-				hideBelow = Int.MAX_VALUE
-				val key = "$fileKey#${e.anchor.lineIndex}"
-				val hasChildren = i + 1 < entries.size && entries[i + 1].level > e.level
-				val hasBody = bodies && e.body.isNotBlank()
-				val headingOpen = openSnapshot[key] == true
-				if (hasChildren && !headingOpen) hideBelow = e.level
-				out += Line.Heading("h:$key", item, i, e, hasChildren || hasBody, headingOpen)
-				if (hasBody && headingOpen) out += Line.Body("b:$key", e)
+	val lines by remember(loaded, bodies) {
+		derivedStateOf {
+			val out = ArrayList<Line>()
+			for (item in loaded) {
+				val fileKey = item.uri.toString()
+				val fileOpen = open[fileKey] == true
+				out += Line.FileName("f:$fileKey", fileKey, item, fileOpen)
+				if (!fileOpen) continue
+				val entries = item.file.entries
+				// Show an entry when every ancestor is open: track the level below which entries hide.
+				var hideBelow = Int.MAX_VALUE
+				entries.forEachIndexed { i, e ->
+					if (e.level > hideBelow) return@forEachIndexed
+					hideBelow = Int.MAX_VALUE
+					val headingKey = "$fileKey#${e.anchor.lineIndex}"
+					val hasChildren = i + 1 < entries.size && entries[i + 1].level > e.level
+					val hasBody = bodies && e.body.isNotBlank()
+					val headingOpen = open[headingKey] == true
+					if (hasChildren && !headingOpen) hideBelow = e.level
+					val displayTitle = if (e.state != null) "${e.state} ${e.title}" else e.title
+					out += Line.Heading("h:$headingKey", fileKey, headingKey, displayTitle, item, i, e, hasChildren || hasBody, headingOpen)
+					if (hasBody && headingOpen) out += Line.Body("b:$headingKey", e, e.body.trimEnd())
+				}
 			}
+			out
 		}
-		out
 	}
 	val revealKey = reveal?.heading?.let { "h:${reveal.uri}#${it.anchor.lineIndex}" }
 	val state = rememberCenteredListState(revealKey?.let { k -> lines.indexOfFirst { it.key == k } }?.takeIf { it >= 0 })
 	LaunchedEffect(reveal, loaded) {
 		if (reveal == null) return@LaunchedEffect
 		open.putAll(pathTo(reveal))
-		val idx = revealKey?.let { k -> lines.indexOfFirst { it.key == k } } ?: -1
-		if (idx >= 0) state.scrollToItem(idx)
+		val key = revealKey ?: return@LaunchedEffect
+		val idx = snapshotFlow { lines.indexOfFirst { it.key == key } }.first { it >= 0 }
+		state.scrollToItem(idx)
 	}
 	LazyColumn(modifier, state) {
-		items(lines, key = { it.key }) { line ->
+		items(lines, key = { it.key }, contentType = { it::class }) { line ->
 			when (line) {
 				is Line.FileName -> Row(verticalAlignment = Alignment.CenterVertically) {
-					val fileKey = line.item.uri.toString()
+					val fileKey = line.fileKey
 					Toggle(line.isOpen) { if (line.isOpen) closeFile(open, fileKey) else open[fileKey] = true }
 					Text(
 						line.item.file.path,
@@ -92,19 +109,17 @@ fun OutlineTree(
 						style = MaterialTheme.typography.titleSmall,
 					)
 				}
-				is Line.Heading -> Row(Modifier.fillMaxWidth().padding(start = (16 * line.entry.level).dp), verticalAlignment = Alignment.CenterVertically) {
-					val fileKey = line.item.uri.toString()
-					val key = "$fileKey#${line.entry.anchor.lineIndex}"
-					if (line.toggles) Toggle(line.isOpen) { if (line.isOpen) closeHeading(open, fileKey, line.item.file.entries, line.index) else open[key] = true } else Text("", Modifier.width(48.dp))
+				is Line.Heading -> Row(Modifier.fillMaxWidth().padding(start = (16 * minOf(line.entry.level, 6)).dp), verticalAlignment = Alignment.CenterVertically) {
+					if (line.toggles) Toggle(line.isOpen) { if (line.isOpen) closeHeading(open, line.fileKey, line.item.file.entries, line.index) else open[line.headingKey] = true } else Text("", Modifier.width(48.dp))
 					Text(
-						listOfNotNull(line.entry.state, line.entry.title).joinToString(" "),
+						line.displayTitle,
 						Modifier.weight(1f).clickable { onHeading(line.item, line.entry) }.padding(8.dp),
 						fontWeight = if (line.entry.level == 1) FontWeight.Medium else FontWeight.Normal,
 					)
 				}
 				is Line.Body -> Text(
-					line.entry.body.trimEnd(),
-					Modifier.fillMaxWidth().padding(start = (16 * line.entry.level + 56).dp, end = 8.dp, bottom = 8.dp),
+					line.trimmedBody,
+					Modifier.fillMaxWidth().padding(start = (16 * minOf(line.entry.level, 6) + 56).dp, end = 8.dp, bottom = 8.dp),
 					style = MaterialTheme.typography.bodySmall,
 					color = MaterialTheme.colorScheme.onSurfaceVariant,
 				)
