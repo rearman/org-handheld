@@ -110,7 +110,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 			}
 			cache.refresh(found) { uri, f ->
 				try {
-					OrgFile.parse(f.path, storage.read(uri), s)
+					OrgFile.parse(f.path, storage.read(uri), s).also { it.entries }
 				} catch (e: CancellationException) {
 					throw e
 				} catch (e: Exception) {

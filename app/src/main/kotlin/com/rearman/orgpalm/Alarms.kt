@@ -15,8 +15,11 @@ import com.rearman.orgpalm.org.OrgFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -46,6 +49,13 @@ object Alarms {
 
 	private val TIME = DateTimeFormatter.ofPattern("HH:mm")
 	private val lock = Any()
+	private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+	private val rescheduleLock = Any()
+	private var rescheduleJob: Job? = null
+	private var pendingReschedule = false
+	private var pendingMinNow: LocalDateTime? = null
+	private var pendingCachedFirst = false
+	private const val RECEIVER_TIMEOUT_MS = 8_000L
 
 	// One alarm: its id (unique per document & heading), when it rings, when the event starts, & the
 	// entry's title.
@@ -201,17 +211,61 @@ object Alarms {
 		return if (fired.isAfter(now)) fired else now
 	}
 
-	// Runs [Alarms.scheduleFromDisk] off the main thread for the length of a receiver's goAsync.
-	fun rescheduleAsync(receiver: BroadcastReceiver, context: Context, minNow: LocalDateTime = LocalDateTime.now()) {
+	// Runs [Alarms.scheduleFromDisk] (and optionally [rescheduleCached] first) off the main thread for
+	// the length of a receiver's goAsync, coalescing concurrent broadcasts so two SAF walks never run
+	// simultaneously and always finishing within Android's BroadcastReceiver timeout.
+	fun rescheduleAsync(
+		receiver: BroadcastReceiver,
+		context: Context,
+		minNow: LocalDateTime = LocalDateTime.now(),
+		cachedFirst: Boolean = false,
+	) {
 		val appContext = context.applicationContext
 		val result = receiver.goAsync()
-		CoroutineScope(Dispatchers.IO).launch {
+		val job = synchronized(rescheduleLock) {
+			val prev = pendingMinNow
+			pendingMinNow = if (prev == null || minNow.isAfter(prev)) minNow else prev
+			pendingCachedFirst = pendingCachedFirst || cachedFirst
+			pendingReschedule = true
+			val current = rescheduleJob
+			if (current == null || !current.isActive) {
+				receiverScope.launch { drainReschedules(appContext) }.also { rescheduleJob = it }
+			} else {
+				current
+			}
+		}
+		receiverScope.launch {
 			try {
-				scheduleFromDisk(appContext, minNow)
-			} catch (_: Exception) {
-				// A folder w/o permission or a file gone: the next walk in the app schedules again.
+				withTimeoutOrNull(RECEIVER_TIMEOUT_MS) { job.join() }
 			} finally {
 				result.finish()
+			}
+		}
+	}
+
+	private suspend fun drainReschedules(appContext: Context) {
+		while (true) {
+			val (minNow, cachedFirst) = synchronized(rescheduleLock) {
+				if (!pendingReschedule) {
+					rescheduleJob = null
+					return
+				}
+				pendingReschedule = false
+				val m = pendingMinNow ?: LocalDateTime.now()
+				val c = pendingCachedFirst
+				pendingMinNow = null
+				pendingCachedFirst = false
+				m to c
+			}
+			try {
+				withTimeoutOrNull(RECEIVER_TIMEOUT_MS) {
+					if (cachedFirst) rescheduleCached(appContext, minNow)
+					scheduleFromDisk(appContext, minNow)
+				}
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Exception) {
+				// A folder w/o permission or a file gone: the next walk in the app schedules again.
 			}
 		}
 	}
@@ -259,10 +313,7 @@ class BootReceiver : BroadcastReceiver() {
 			Intent.ACTION_TIMEZONE_CHANGED,
 			Intent.ACTION_TIME_CHANGED,
 			AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
-			-> {
-				Alarms.rescheduleCached(context)
-				Alarms.rescheduleAsync(this, context)
-			}
+			-> Alarms.rescheduleAsync(this, context, cachedFirst = true)
 		}
 	}
 }
