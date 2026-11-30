@@ -10,11 +10,18 @@ on:
     tags: [ 'org-handheld-v*' ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write # to create the release on a tag build
+      contents: read
+    outputs:
+      apk: ${{ steps.apk.outputs.apk }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -30,14 +37,11 @@ jobs:
         with:
           gradle-version: '9.4.1'
 
-      - name: Test org-core
-        run: gradle :org-core:test --stacktrace
-
-      # The Ubuntu runner carries an Android SDK; :app:test runs the walk's tests on the JVM. The
-      # release APK is signed w/ the key kept in the repository (app/debug.keystore), so that each new
-      # build installs over the old one.
-      - name: Build and test app
-        run: gradle :app:test :app:assembleRelease --stacktrace
+      # The Ubuntu runner carries an Android SDK; :app:testReleaseUnitTest runs the app's JVM unit
+      # tests against the release variant. The release APK is signed w/ the key kept in the repository
+      # (app/debug.keystore), so that each new build installs over the old one.
+      - name: Test and build release
+        run: gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace
 
       # A tag build names the APK after the tag, for example org-handheld-v0.2.apk.
       - name: Rename APK
@@ -56,32 +60,9 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
+          name: ${{ steps.apk.outputs.apk }}
           path: ${{ steps.apk.outputs.apk }}
           archive: false
-
-      # On a release tag, attach the APK to the GitHub Release of the tag. A rerun replaces it.
-      - name: Attach APK to release
-        if: startsWith(github.ref_name, 'org-handheld-v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APK: ${{ steps.apk.outputs.apk }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" "$APK" --title "$GITHUB_REF_NAME" --generate-notes
-          fi
-
-      # Keep the two newest releases (this one and the one before) and delete the older ones. Their
-      # tags stay. Versions sort with sort -V.
-      - name: Delete old releases
-        if: startsWith(github.ref_name, 'org-handheld-v')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release list --limit 1000 --json tagName -q '.[].tagName' | grep -E '^org-handheld-v' | sort -V | head -n -2 |
-            while read -r tag; do gh release delete "$tag" --yes; done
 
       # The HTML and XML reports show which fixture a failing test compared.
       - name: Upload test reports
@@ -95,3 +76,40 @@ jobs:
             app/build/reports/tests
             app/build/test-results
           if-no-files-found: ignore
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'org-handheld-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create and prune releases on a tag build
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.apk }}
+
+      # Attach the APK to the GitHub Release of the tag. A rerun replaces it.
+      - name: Attach APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$APK" --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+
+      # Keep the two newest releases (this one and the one before) and delete the older ones. Their
+      # tags stay. Versions sort with sort -V.
+      - name: Delete old releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 1000 --json tagName -q '.[].tagName' | grep -E '^org-handheld-v' | sort -V | head -n -2 |
+            while read -r tag; do gh release delete "$tag" --yes; done
