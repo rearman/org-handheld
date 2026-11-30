@@ -1,6 +1,6 @@
 # agents.md
 
-org-palm (repo & APK name `org-handheld`) is an Android front end for any org file in the folders the user picks, every heading an editable entry. The user syncs those folders w/ git in Termux, so the app writes no `:ID:` & keeps no rebase: each save re-reads the file, finds the heading by its anchor, & writes at once (cross-file refiles write the target first, then remove from the source). `DESIGN.md` is the spec; read sections 3 ("Files & entries") & 4 ("Round-trip rules") ere changing the parser or the writer. `PLAN.md` records the finished phases, the ground rules, & the known limits of `:org-core`; read it ere further work (note `PLAN.md` still mentions `:app:assembleDebug` & `jj`, which are superseded below).
+org-palm (repo & APK name `org-handheld`) is an Android front end for any org file in the folders the user picks, every heading an editable entry. The user syncs those folders w/ git in Termux, so the app writes no `:ID:` & keeps no rebase: each save re-reads the file, finds the heading by its anchor, & writes at once (cross-file refiles write the target first, then remove from the source). `DESIGN.md` is the spec; read sections 3 ("Files & entries") & 4 ("Round-trip rules") ere changing the parser or the writer. `PLAN.md` holds the active roadmap, ground rules, & known limits; read it ere further work.
 
 ## Stack
 
@@ -21,6 +21,7 @@ org-palm (repo & APK name `org-handheld`) is an Android front end for any org fi
 	* `Storage.kt` — Storage Access Framework (SAF) access
 	* `Stores.kt` — DataStore persistence for Emacs settings, picked folders, capture target, saved agenda filters, & app theme
 	* `Agenda.kt` — agenda row construction & ranking
+	* `CalendarLayout.kt` — pure lane-packing layout for timed blocks & multi-day spans
 	* `Zoom.kt` — Day, Week, & Month zoomable views
 	* `Center.kt` — scroll/list state helpers keeping the centered item/position across rotation
 	* `Filters.kt`, `FilterEditor.kt` — saved agenda filters (including built-in defaults) & their editor
@@ -28,11 +29,11 @@ org-palm (repo & APK name `org-handheld`) is an Android front end for any org fi
 	* `Sheet.kt` — edit & capture bottom sheet w/ place picker
 	* `Outline.kt` — outline browser
 	* `SettingsScreen.kt` — settings, folder management, capture target, & theme screen
-	* Unit tests (`AgendaTest`, `AlarmsTest`, `FiltersTest`, `SettingsCodecTest`, `WalkTest`) run on the JVM w/ JUnit 4.
+	* Unit tests (`AgendaTest`, `AlarmsTest`, `CalendarLayoutTest`, `FiltersTest`, `SettingsCodecTest`, `WalkTest`) run on the JVM w/ JUnit 4.
 
 ## Building & testing
 
-This machine has no JDK, Gradle, or Android SDK. Tests & builds run in CI alone (`.github/workflows/build.yml`, triggered on push to `master`, tags `org-handheld-v*`, & `workflow_dispatch`): `gradle :org-core:test --stacktrace`, then `gradle :app:test :app:assembleRelease --stacktrace`, on JDK 17 (Temurin) & Gradle 9.4.1. Verify every code change carefully by reading it.
+This machine has no JDK, Gradle, or Android SDK. Tests & builds run in CI alone (`.github/workflows/build.yml`, triggered on push to `master`, tags `org-handheld-v*`, & `workflow_dispatch`): `gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace`, on JDK 17 (Temurin) & Gradle 9.4.1. Verify every code change carefully by reading it.
 
 Both debug & release builds are signed w/ the key kept in the repository (`app/debug.keystore`, alias `androiddebugkey`), so each new build installs over the old one. Branch & manual CI runs upload `org-handheld.apk` as an unzipped artifact.
 
@@ -48,5 +49,10 @@ A second run must give no diff. Where Emacs & `DESIGN.md` differ, Kotlin follows
 
 ## Conventions
 
+* Keep `:app` logic testable on the JVM: pure layout, filtering, agenda, cache, & codec logic belongs outside Compose composables & gets JUnit 4 unit tests under `:app:testReleaseUnitTest`.
+* Performance invariants:
+	* Never run SAF I/O, `OrgFile.entries`, `Agenda.days()`, `Filters.rows()`, or `Alarms.rescheduleCached()` on the Main thread.
+	* Keep `:org-core` model types deeply immutable so `app/compose-stability.conf` remains sound.
+	* Avoid per-line regexes or per-frame `snapshotFlow` state writes in hot paths.
 * Indent w/ tabs in every file whose syntax allows it (`.kt`, `.kts`, `.el`, `.md`, `.xml`); `.yml` uses 2-space indents.
-* This checkout is a git repository (no `.jj` directory is present, though `jj` is installed on the machine). Commit, tag, describe, or push only on the user's explicit word.
+* This is a colocated `jj` repository (use `jj` for normal commits/bookmarks/pushes; push release tags w/ `git`). Commit, tag, describe, or push only on the user's explicit word.

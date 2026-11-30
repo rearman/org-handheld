@@ -75,7 +75,7 @@ The app needs no fixed layout & writes no IDs. It creates a file only when the u
 
 ### Emacs settings
 
-A file carries few of the settings that govern how Org reads & writes it; the rest live in the user's Emacs init file. The app keeps a settings page that mirrors each Emacs variable below, & `org-core` reads & writes under those values (`OrgSettings`). A line in the file wins where Org lets one win: `#+TODO:` & the like over `org-todo-keywords`, & `#+STARTUP:` (`logdone`, `lognotedone`, `nologdone`, `logrepeat`, `nologrepeat`, `logreschedule`, `nologreschedule`, `logredeadline`, `nologredeadline`, `logdrawer`, & `nologdrawer`) over the log variables. Each starts at the user's current value.
+A file carries few of the settings that govern how Org reads & writes it; the rest live in the user's Emacs init file. The app keeps a settings page that mirrors each Emacs variable below, & `org-core` reads & writes under those values (`OrgSettings`). A line in the file wins where Org lets one win: `#+TODO:` & the like over `org-todo-keywords`, & `#+STARTUP:` (`logdone`, `lognotedone`, `nologdone`, `logrepeat`, `lognoterepeat`, `nologrepeat`, `logreschedule`, `lognotereschedule`, `nologreschedule`, `logredeadline`, `lognoteredeadline`, `nologredeadline`, `logdrawer`, & `nologdrawer`) over the log variables. Each starts at the user's current value.
 
 | Variable                                      | Starting value                                          |
 |-----------------------------------------------|---------------------------------------------------------|
@@ -187,7 +187,7 @@ A move to another heading goes as `org-refile` does: the entry's subtree goes to
 3. **Read, edit, write.** Each save re-reads the file, finds the heading by its anchor, applies the edit, & writes at once. The anchor is the heading line & the section text as the app last read them, w/ the heading's line number. The heading at the same line number w/ the same text is the target; failing that, the one heading anywhere in the file w/ the same heading line & section text, provided the heading had no twin when the app read the file. A heading changed or deleted meanwhile, or moved when it has a twin, refuses the save w/ a conflict; the form keeps the edit for a retry after the app re-reads the file.
 4. **Read-only fallback.** A planning field whose timestamp the app cannot read (section 3) shows in its views w/ a lock marker, & the form shows it read-only w/ a note to edit it in Emacs.
 5. **No reformatting.** The app never re-indents, reorders properties, or rewrites a timestamp whose value is unchanged. It re-aligns the tags of a heading line that it rewrites, as Org does under `org-tags-column` (section 3, Emacs settings), & of no other line. A new property drawer goes right after the planning line, as Org puts it.
-6. **Writes in one stream.** The app opens the document w/ mode `"wt"` so the provider truncates the old bytes, & writes the whole file in one stream.
+6. **Writes in one stream.** The app opens the document w/ mode `"wt"` so the provider truncates the old bytes, writes the whole file in one stream, & syncs the file descriptor (`out.fd.sync()`), keeping a best-effort pre-write backup in app-private cache (`last-write-backup.org`) until sync succeeds.
 
 ## 5. Sync behavior
 
@@ -200,8 +200,8 @@ A move to another heading goes as `org-refile` does: the entry's subtree goes to
 * Kotlin, Jetpack Compose, & Material 3 (AndroidX), minSdk 26, JDK 17.
 * One standalone Gradle build in this repository, w/ no tie to palm-suite.
 * `:org-core`: a Kotlin JVM module w/ no runtime dependency, holding the parser, the entry model, the writer, & the anchor that finds an edited heading in fresh text. JUnit 4 tests round-trip fixture files: parse, write unchanged, & compare bytes; then edit each field & compare against a fixture that Emacs produced for the same edit. `tools/make-fixtures.el` makes those fixtures through Org's own commands.
-* `:app`: the Android app, added in phase 2.
-* CI (GitHub Actions) runs `gradle :org-core:test` on JDK 17 & Gradle 9.4.1.
+* `:app`: the Android app (Jetpack Compose & Material 3).
+* CI (GitHub Actions) runs `gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace` on JDK 17 & Gradle 9.4.1, uploads `org-handheld.apk` on branch/manual builds, & publishes GitHub Releases on `org-handheld-v*` tags.
 
 ## 7. Build phases
 
