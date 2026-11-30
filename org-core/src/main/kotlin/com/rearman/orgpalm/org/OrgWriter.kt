@@ -103,24 +103,38 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 		val h = locate(file, edit.anchor) ?: return WriteResult.Conflict
 		val entry = file.entry(h)
 		if (locked(entry, edit.changes)) return WriteResult.Locked
-		validateChanges(file, h, entry.state, edit.changes)?.let { return it }
+		validateChanges(file, h, entry.state, entry.priority, edit.changes)?.let { return it }
 		val buf = Buffer(file)
 		buf.applyChanges(h.start, edit.changes)
 		return WriteResult.Written(buf.render(), h.start)
 	}
 
 	// Checks data-dependent refusals ere mutating the buffer, returning Blocked instead of throwing.
-	private fun validateChanges(file: OrgFile, h: Heading?, oldState: String?, changes: List<FieldChange>): WriteResult.Blocked? {
+	private fun validateChanges(
+		file: OrgFile,
+		h: Heading?,
+		oldState: String?,
+		oldPriority: String?,
+		changes: List<FieldChange>,
+	): WriteResult.Blocked? {
+		var curState = oldState
+		var curPriority = oldPriority
 		for (c in changes) {
 			when (c) {
 				is FieldChange.State -> {
-					if (c.keyword != null && c.keyword !in file.keywords.all) {
-						return WriteResult.Blocked("Not a TODO keyword of this file: ${c.keyword}")
+					if (c.keyword != curState) {
+						if (c.keyword != null && c.keyword !in file.keywords.all) {
+							return WriteResult.Blocked("Not a TODO keyword of this file: ${c.keyword}")
+						}
+						curState = c.keyword
 					}
 				}
 				is FieldChange.Priority -> {
-					if (c.value != null && c.value !in file.priorities.values) {
-						return WriteResult.Blocked("Not a priority of this file: ${c.value}")
+					if (c.value != curPriority) {
+						if (c.value != null && c.value !in file.priorities.values) {
+							return WriteResult.Blocked("Not a priority of this file: ${c.value}")
+						}
+						curPriority = c.value
 					}
 				}
 				else -> {}
@@ -152,7 +166,7 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 	private fun insert(file: OrgFile, edit: Edit.Insert): WriteResult {
 		val parent = edit.parent?.let { locate(file, it) ?: return WriteResult.Conflict }
-		validateChanges(file, null, null, edit.changes)?.let { return it }
+		validateChanges(file, null, null, null, edit.changes)?.let { return it }
 		val buf = Buffer(file)
 		val level = (parent?.level ?: 0) + 1
 		val start = if (file.settings.capturePosition == Position.FIRST) buf.prependHeading(parent, level) else buf.appendHeading(parent, level)

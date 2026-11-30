@@ -195,8 +195,8 @@ private fun App(model: AppModel = viewModel()) {
 				val placeOf = { row: AgendaRow ->
 					loaded.firstOrNull { it.file === row.file }?.let { Place(it.uri, it.file, row.entry) }
 				}
-				val open = { row: AgendaRow -> placeOf(row)?.let { editing = it } }
-				val show = { row: AgendaRow ->
+				val open: (AgendaRow) -> Unit = { row -> placeOf(row)?.let { editing = it } }
+				val show: (AgendaRow) -> Unit = { row ->
 					placeOf(row)?.let {
 						reveal = it
 						navigate(Route.Outline)
