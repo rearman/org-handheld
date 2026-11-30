@@ -11,7 +11,8 @@
 
 	<application
 		android:allowBackup="false"
-		android:label="org-palm"
+		android:enableOnBackInvokedCallback="true"
+		android:label="org-handheld"
 		android:theme="@style/Theme.OrgPalm">
 		<activity
 			android:name=".MainActivity"
