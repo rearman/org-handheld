@@ -512,4 +512,35 @@ class OrgWriterTest {
 		val out = written(writer.apply(text, Edit.Update(anchor, listOf(FieldChange.Property("FOO", null)))))!!
 		assertEquals("* Task\n", out)
 	}
+
+	@Test
+	fun stalePlusPlusRepeatsJumpInOneStep() {
+		assertTrue(markDone(hourly("<2000-01-01 Sat ++1d>")).contains("SCHEDULED: <2026-11-24 Tue ++1d>"))
+		assertTrue(markDone(hourly("<2000-01-01 Sat 09:00 ++1h>")).contains("SCHEDULED: <2026-11-23 Mon 15:00 ++1h>"))
+		assertTrue(markDone(hourly("<2020-01-01 Wed 09:45 ++4h>")).contains("SCHEDULED: <2026-11-23 Mon 17:45 ++4h>"))
+		assertTrue(markDone(hourly("<2026-11-25 Wed ++1w>")).contains("SCHEDULED: <2026-12-02 Wed ++1w>"))
+	}
+
+	@Test
+	fun multipleStateChangesValidateEveryTransitionInOrder() {
+		val text = Fixtures.text("user.org")
+		val blockedChild = writer.apply(
+			text,
+			Edit.Update(
+				Fixtures.headingAnchor(text, "* Shop renovation"),
+				listOf(FieldChange.State("DONE"), FieldChange.State("TODO")),
+			),
+		)
+		assertEquals(WriteResult.Blocked("\"NEXT Order the fan motor :call:\""), blockedChild)
+
+		val hourlyText = hourly("<2026-11-23 Mon +4h>")
+		val blockedHourly = writer.apply(
+			hourlyText,
+			Edit.Update(
+				Fixtures.anchor(hourlyText, "h"),
+				listOf(FieldChange.State("DONE"), FieldChange.State("TODO")),
+			),
+		)
+		assertEquals(WriteResult.Blocked("Cannot repeat in hours w/o a time"), blockedHourly)
+	}
 }

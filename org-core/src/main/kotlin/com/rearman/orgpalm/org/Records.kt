@@ -66,7 +66,11 @@ data class Entry(
 	val deadlineLocked: Boolean,
 	val closedLocked: Boolean,
 ) {
-	val allTags: List<String> get() = inheritedTags + OrgFile.keepLast(tags)
+	val allTags: List<String> get() = when {
+		tags.isEmpty() -> inheritedTags
+		inheritedTags.isEmpty() -> OrgFile.keepLast(tags)
+		else -> inheritedTags + OrgFile.keepLast(tags)
+	}
 
 	// The value of a property; Org compares keys w/o regard to case.
 	fun property(key: String): String? = properties.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
@@ -161,10 +165,13 @@ data class TodoKeywords(val sequences: List<TodoSequence>) {
 	val all: List<String> = sequences.flatMap { it.names }
 	val done: List<String> = sequences.flatMap { it.done }
 	val open: List<String> = all.filter { it !in done }
+	internal val allSet: Set<String> = all.toHashSet()
+	private val doneSet: Set<String> = done.toHashSet()
+	private val openSet: Set<String> = open.toHashSet()
 
-	fun isDone(keyword: String?): Boolean = keyword != null && keyword in done
+	fun isDone(keyword: String?): Boolean = keyword != null && keyword in doneSet
 
-	fun isOpen(keyword: String?): Boolean = keyword != null && keyword in open
+	fun isOpen(keyword: String?): Boolean = keyword != null && keyword in openSet
 
 	// The first sequence that holds [keyword], as Org's org-todo-kwd-alist finds it.
 	fun sequenceOf(keyword: String?): TodoSequence? = keyword?.let { k -> sequences.firstOrNull { k in it.names } }
@@ -233,16 +240,68 @@ data class Headline(
 	val tags: List<String>,
 ) {
 	companion object {
-		fun parse(text: String, keywords: List<String>): Headline {
-			val m = HeadlineRegex.complex(keywords).matchEntire(text) ?: error("Not a heading line: $text")
-			val cookie = m.groups[3]?.value
-			return Headline(
-				m.groupValues[1].length,
-				m.groups[2]?.value,
-				cookie?.let { HeadlineRegex.cookieValue(it) },
-				m.groups[4]?.value ?: "",
-				HeadlineRegex.splitTags(m.groups[5]?.value),
-			)
+		fun parse(text: String, keywords: List<String>): Headline =
+			parse(text, if (keywords.isEmpty()) emptySet() else keywords.toHashSet())
+
+		internal fun parse(text: String, keywords: Set<String>): Headline {
+			var stars = 0
+			while (stars < text.length && text[stars] == '*') stars++
+			if (stars == 0) error("Not a heading line: $text")
+			val end = OrgDocument.blankStart(text, text.length, stars)
+			var limit = end
+			var tags: List<String> = emptyList()
+			if (end > stars && text[end - 1] == ':') {
+				var t = end - 2
+				while (t >= stars && (text[t] == ':' || HeadlineRegex.isTagChar(text[t]))) t--
+				val tagStart = t + 1
+				if (end - tagStart >= 3 && text[tagStart] == ':' && tagStart > stars && OrgDocument.isBlankChar(text[tagStart - 1])) {
+					tags = HeadlineRegex.splitTags(text.substring(tagStart, end))
+					limit = OrgDocument.blankStart(text, tagStart, stars)
+				}
+			}
+			var p = stars
+			var next = skipSpaces(text, p, limit)
+			var keyword: String? = null
+			if (next > p && next < limit && keywords.isNotEmpty()) {
+				var kwEnd = next
+				while (kwEnd < limit && !OrgDocument.isBlankChar(text[kwEnd])) kwEnd++
+				if (kwEnd == limit || text[kwEnd] == ' ') {
+					val cand = text.substring(next, kwEnd)
+					if (cand in keywords) {
+						keyword = cand
+						p = kwEnd
+						next = skipSpaces(text, p, limit)
+					}
+				}
+			}
+			var priority: String? = null
+			if (next > p && next < limit) {
+				val cookieEnd = cookieEnd(text, next, limit)
+				if (cookieEnd > 0 && (cookieEnd == limit || text[cookieEnd] == ' ')) {
+					priority = text.substring(next + 2, cookieEnd - 1)
+					p = cookieEnd
+					next = skipSpaces(text, p, limit)
+				}
+			}
+			val title = if (next > p && next < limit) text.substring(next, limit) else ""
+			return Headline(stars, keyword, priority, title, tags)
+		}
+
+		private fun skipSpaces(text: String, from: Int, limit: Int): Int {
+			var i = from
+			while (i < limit && text[i] == ' ') i++
+			return i
+		}
+
+		private fun cookieEnd(text: String, start: Int, limit: Int): Int {
+			if (start + 4 > limit || text[start] != '[' || text[start + 1] != '#') return -1
+			val c2 = text[start + 2]
+			if (text[start + 3] == ']' && (c2 in 'A'..'Z' || c2 in '0'..'9')) return start + 4
+			if (start + 5 <= limit && text[start + 4] == ']') {
+				val c3 = text[start + 3]
+				if ((c2 in '1'..'5' && c3 in '0'..'9') || (c2 == '6' && c3 in '0'..'4')) return start + 5
+			}
+			return -1
 		}
 	}
 }
@@ -261,6 +320,10 @@ internal object HeadlineRegex {
 	val TAG_LINE = Regex("""\*+ (?:.*[ \t])?(:[$TAG_CHARS:]+:)[ \t]*""", RegexOption.DOT_MATCHES_ALL)
 
 	private val cache = ConcurrentHashMap<List<String>, Regex>()
+
+	fun isTagChar(c: Char): Boolean =
+		c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '@' || c == '#' || c == '%' ||
+			Character.isLetter(c) || Character.getType(c) == Character.DECIMAL_DIGIT_NUMBER.toInt()
 
 	// The keywords as one alternation, longest first; one that matches naught when there are none.
 	fun keywordAlternation(keywords: List<String>): String =
@@ -318,12 +381,17 @@ data class Planning(
 		val NONE = Planning(null, null, null)
 
 		fun parse(text: String): Planning {
-			val found = PlanKey.entries.associateWith { key -> key.regex.find(text) }
-			val stamps = found.mapValues { (key, m) -> m?.let { key.stamp(it) } }
-			val locked = { key: PlanKey -> found[key] != null && stamps[key] == null }
+			val cm = if (text.contains("CLOSED:")) PlanKey.CLOSED.regex.find(text) else null
+			val dm = if (text.contains("DEADLINE:")) PlanKey.DEADLINE.regex.find(text) else null
+			val sm = if (text.contains("SCHEDULED:")) PlanKey.SCHEDULED.regex.find(text) else null
+			val closed = cm?.let { PlanKey.CLOSED.stamp(it) }
+			val deadline = dm?.let { PlanKey.DEADLINE.stamp(it) }
+			val scheduled = sm?.let { PlanKey.SCHEDULED.stamp(it) }
 			return Planning(
-				stamps[PlanKey.CLOSED], stamps[PlanKey.DEADLINE], stamps[PlanKey.SCHEDULED],
-				locked(PlanKey.CLOSED), locked(PlanKey.DEADLINE), locked(PlanKey.SCHEDULED),
+				closed, deadline, scheduled,
+				cm != null && closed == null,
+				dm != null && deadline == null,
+				sm != null && scheduled == null,
 			)
 		}
 	}
@@ -348,9 +416,9 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 		document.keywordValues("CATEGORY").map { v -> v.trim { OrgDocument.isBlankChar(it) } }.lastOrNull { it.isNotEmpty() }
 			?: path.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".org")
 
-	fun headline(h: Heading): Headline = Headline.parse(document.lines[h.start].text, keywords.all)
+	fun headline(h: Heading): Headline = Headline.parse(document.lines[h.start].text, keywords.allSet)
 
-	fun section(h: Heading): Section = Section.of(document.lines, h.start)
+	fun section(h: Heading): Section = Section.of(document.lines, h.start, h.end)
 
 	// Every heading's entry, built in a single O(N) top-down pass in document order.
 	val entries: List<Entry> by lazy { buildEntries() }
@@ -363,7 +431,7 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 	)
 
 	private val fileArchived: Boolean =
-		ARCHIVE in fileTags && ARCHIVE !in settings.tagsExcludedFromInheritance
+		ARCHIVE in fileTags && ARCHIVE !in this.settings.tagsExcludedFromInheritance
 
 	// A heading the agenda skips w/ its subtree: one whose title begins w/ COMMENT, or one tagged :ARCHIVE:
 	// (org-agenda-skip-comment-trees and org-agenda-skip-archived-trees).
@@ -373,20 +441,26 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 
 	private fun buildEntries(): List<Entry> {
 		val lines = document.lines
-		val anchorCounts = Anchor.counts(document)
-		val stateByStart = HashMap<Int, InheritedState>(document.headings.size * 2)
-		val out = ArrayList<Entry>(document.headings.size)
-		for (h in document.headings) {
+		val headings = document.headings
+		val anchorTable = Anchor.table(document)
+		val stateByStart = HashMap<Int, InheritedState>()
+		val out = ArrayList<Entry>(headings.size)
+		for (idx in headings.indices) {
+			val h = headings[idx]
 			val parent = h.parent?.let { stateByStart[it.start] }
 			val s = section(h)
 			val head = headline(h)
-			val cat = s.property(lines, FieldChange.CATEGORY)?.value?.takeIf { it.isNotEmpty() }
+			val props = s.properties(lines)
+			val cat = props.firstOrNull { it.key.equals(FieldChange.CATEGORY, ignoreCase = true) }?.value?.takeIf { it.isNotEmpty() }
 				?: parent?.category ?: fileCategory
 			val skip = fileArchived || (parent?.skipped == true) || isSkipped(head)
 			val outlinePath = parent?.childOutlinePath ?: emptyList()
 			val ancestorTags = parent?.childTags ?: fileTags
-			stateByStart[h.start] = InheritedState(outlinePath + head.title, ancestorTags + head.tags, cat, skip)
-			out.add(buildEntry(h, s, head, outlinePath, ancestorTags, cat, !skip, Anchor.of(document, h, anchorCounts)))
+			if (h.children.isNotEmpty()) {
+				val childTags = if (head.tags.isEmpty()) ancestorTags else ancestorTags + head.tags
+				stateByStart[h.start] = InheritedState(outlinePath + head.title, childTags, cat, skip)
+			}
+			out.add(buildEntry(h, s, head, props, outlinePath, ancestorTags, cat, !skip, anchorTable.anchorAt(document, idx, h)))
 		}
 		return out
 	}
@@ -413,13 +487,14 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 		val outlinePath = upHeads.map { it.title }
 		val ancestorTags = fileTags + upHeads.flatMap { it.tags }
 		val inAgenda = !fileArchived && !isSkipped(head) && upHeads.none { isSkipped(it) }
-		return buildEntry(h, s, head, outlinePath, ancestorTags, category(h), inAgenda, Anchor.of(document, h))
+		return buildEntry(h, s, head, s.properties(document.lines), outlinePath, ancestorTags, category(h), inAgenda, Anchor.of(document, h))
 	}
 
 	private fun buildEntry(
 		h: Heading,
 		s: Section,
 		head: Headline,
+		props: List<PropertyLine>,
 		outlinePath: List<String>,
 		ancestorTags: List<String>,
 		category: String,
@@ -429,13 +504,25 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 		val lines = document.lines
 		val planning = s.planning(lines)
 		val stamps = eventStamps(s.stamps(lines))
-		val properties = LinkedHashMap<String, String>()
-		for (p in s.properties(lines)) properties.putIfAbsent(p.key, p.value)
-		val warn = properties.entries.firstOrNull { it.key.equals(FieldChange.WARN_TIME, ignoreCase = true) }
-			?.value?.trim { OrgDocument.isBlankChar(it) }?.toIntOrNull()
+		val properties: Map<String, String>
+		var warn: Int? = null
+		if (props.isEmpty()) {
+			properties = emptyMap()
+		} else {
+			val map = LinkedHashMap<String, String>(props.size * 2)
+			var warnSeen = false
+			for (p in props) {
+				if (map.putIfAbsent(p.key, p.value) == null && !warnSeen && p.key.equals(FieldChange.WARN_TIME, ignoreCase = true)) {
+					warnSeen = true
+					warn = p.value.trim { OrgDocument.isBlankChar(it) }.toIntOrNull()
+				}
+			}
+			properties = map
+		}
 		val own = head.tags
-		val inherited = keepLast(ancestorTags).filter { it !in own && it !in settings.tagsExcludedFromInheritance }
-		val dates = AgendaText.scan(listOf(head.title) + AgendaText.ownLines(lines, s))
+		val inherited = if (ancestorTags.isEmpty()) emptyList()
+		else keepLast(ancestorTags).filter { it !in own && it !in settings.tagsExcludedFromInheritance }
+		val dates = AgendaText.scan(head.title, lines, s)
 		return Entry(
 			file = path,
 			anchor = anchor,
@@ -524,7 +611,8 @@ class OrgFile(val path: String, val document: OrgDocument, settings: OrgSettings
 
 		// [tags] w/o duplicates, each at its last place, as Org's nreverse, delete-dups, nreverse keeps
 		// the most local copy of a tag.
-		internal fun keepLast(tags: List<String>): List<String> = tags.asReversed().distinct().asReversed()
+		internal fun keepLast(tags: List<String>): List<String> =
+			if (tags.size <= 1) tags else tags.asReversed().distinct().asReversed()
 
 		// The stamps of an entry's leading stamp lines when they make one event (DESIGN.md section 3,
 		// Events), or null for none or another shape: a habit, an hourly repeat, or several stamps that
@@ -571,62 +659,114 @@ internal class AgendaText(
 		// A date range, its stamps joined by one to three hyphens, as org-tr-regexp ("--?-?") reads it.
 		private val RANGE = Regex("""(<\d{4}-\d{2}-\d{2}[^<>\n]*>)-{1,3}(<\d{4}-\d{2}-\d{2}[^<>\n]*>)""")
 
-		// A block whose contents hold no timestamp objects for Org's parser.
-		private val VERBATIM_BEGIN = Regex("""[ \t]*#\+BEGIN_(SRC|EXAMPLE|EXPORT|COMMENT)\b.*""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+		// Block names whose contents hold no timestamp objects for Org's parser.
+		private val VERBATIM_KINDS = arrayOf("SRC", "EXAMPLE", "EXPORT", "COMMENT")
 
-		// A comment line ("# ", "#\t", or a lone "#"), a fixed-width line (": ", ":\t", or a lone ":"), or a keyword line.
-		private val NO_OBJECTS = Regex("""[ \t]*(?:#(?:[ \t].*)?|:(?:[ \t].*)?|#\+.*)""", RegexOption.DOT_MATCHES_ALL)
+		private fun isWordChar(c: Char): Boolean =
+			c == '_' || c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'
 
-		// The lines of a heading's section in which Org's agenda reads a timestamp: all but the planning
-		// line (read as SCHEDULED and DEADLINE), comment, fixed-width, and keyword lines, and the lines of
-		// src, example, export, and comment blocks, where org-at-timestamp-p 'agenda finds no timestamp
-		// object. The drawers count, the property drawer too. Limit: inline verbatim and code (=...=,
-		// ~...~) still count.
-		fun ownLines(lines: List<Line>, s: Section): List<String> {
-			val out = ArrayList<String>()
-			var end: Regex? = null
-			for (i in s.start + 1 until s.end) {
-				val text = lines[i].text
-				val close = end
-				if (close != null) {
-					if (close.matches(text)) end = null
-					continue
-				}
-				val open = VERBATIM_BEGIN.matchEntire(text)
-				if (open != null) {
-					end = Regex("""[ \t]*#\+END_""" + open.groupValues[1] + """\b.*""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-					continue
-				}
-				if (i != s.planningLine && !NO_OBJECTS.matches(text)) out.add(text)
-			}
-			return out
+		private fun matchesBlockMarker(text: String, p: Int, prefix: String, kind: String): Boolean {
+			val kindStart = p + prefix.length
+			val after = kindStart + kind.length
+			if (after > text.length) return false
+			if (!text.regionMatches(p, prefix, 0, prefix.length, ignoreCase = true)) return false
+			if (!text.regionMatches(kindStart, kind, 0, kind.length, ignoreCase = true)) return false
+			return after == text.length || !isWordChar(text[after])
 		}
 
-		fun scan(texts: List<String>): AgendaText {
-			val stamps = ArrayList<Timestamp>()
-			val ranges = ArrayList<TimestampRange>()
-			val sexps = ArrayList<DiarySexp>()
-			for (text in texts) {
+		private fun verbatimKind(text: String, p: Int): String? {
+			if (p + 8 >= text.length || !text.regionMatches(p, "#+BEGIN_", 0, 8, ignoreCase = true)) return null
+			for (kind in VERBATIM_KINDS) {
+				val after = p + 8 + kind.length
+				if (after <= text.length && text.regionMatches(p + 8, kind, 0, kind.length, ignoreCase = true) &&
+					(after == text.length || !isWordChar(text[after]))
+				) return kind
+			}
+			return null
+		}
+
+		// Scan a heading's title and its own section lines in which Org's agenda reads a timestamp: all
+		// but the planning line (read as SCHEDULED and DEADLINE), comment, fixed-width, and keyword
+		// lines, and the lines of src, example, export, and comment blocks, where org-at-timestamp-p
+		// 'agenda finds no timestamp object. The drawers count, the property drawer too. Limit: inline
+		// verbatim and code (=...=, ~...~) still count.
+		fun scan(title: String, lines: List<Line>, s: Section): AgendaText {
+			var stamps: ArrayList<Timestamp>? = null
+			var ranges: ArrayList<TimestampRange>? = null
+			var sexps: ArrayList<DiarySexp>? = null
+
+			fun scanLine(text: String) {
 				// A diary sexp line holds its sexp & the diary text, & no timestamp.
 				val line = DiarySexp.lineSexp(text)
 				if (line != null) {
-					DiarySexp.parse(line.first)?.let { sexps.add(it.withEntry(line.second)) }
+					DiarySexp.parse(line.first)?.let {
+						if (sexps == null) sexps = ArrayList(2)
+						sexps!!.add(it.withEntry(line.second))
+					}
+					return
+				}
+				if (text.indexOf('<') < 0) return
+				var rest = text
+				if (rest.contains(">-")) {
+					var matchedRange = false
+					for (m in RANGE.findAll(rest)) {
+						matchedRange = true
+						val a = Timestamp.parse(m.groupValues[1])
+						val b = Timestamp.parse(m.groupValues[2])
+						if (a != null && b != null && a.active && b.active && !b.date.isBefore(a.date)) {
+							if (ranges == null) ranges = ArrayList(2)
+							ranges!!.add(TimestampRange(a, b))
+						}
+					}
+					if (matchedRange) rest = rest.replace(RANGE, " ")
+				}
+				if (rest.contains("<%%(")) {
+					var matchedSexp = false
+					for (m in DiarySexp.STAMP.findAll(rest)) {
+						matchedSexp = true
+						DiarySexp.parse(m.groupValues[1])?.let {
+							if (sexps == null) sexps = ArrayList(2)
+							sexps!!.add(it)
+						}
+					}
+					if (matchedSexp) rest = rest.replace(DiarySexp.STAMP, " ")
+				}
+				if (rest.indexOf('<') >= 0) {
+					for (m in Timestamp.ACTIVE.findAll(rest)) {
+						Timestamp.parse(m.value)?.takeIf { it.active }?.let {
+							if (stamps == null) stamps = ArrayList(2)
+							stamps!!.add(it)
+						}
+					}
+				}
+			}
+
+			scanLine(title)
+			var blockKind: String? = null
+			for (i in s.start + 1 until s.end) {
+				val text = lines[i].text
+				var p = 0
+				while (p < text.length && OrgDocument.isBlankChar(text[p])) p++
+				val openKind = blockKind
+				if (openKind != null) {
+					if (matchesBlockMarker(text, p, "#+END_", openKind)) blockKind = null
 					continue
 				}
-				var rest = text
-				for (m in RANGE.findAll(text)) {
-					val a = Timestamp.parse(m.groupValues[1])
-					val b = Timestamp.parse(m.groupValues[2])
-					if (a != null && b != null && a.active && b.active && !b.date.isBefore(a.date)) ranges.add(TimestampRange(a, b))
+				if (p >= text.length) continue
+				val c = text[p]
+				if (c == '#') {
+					val kind = verbatimKind(text, p)
+					if (kind != null) {
+						blockKind = kind
+						continue
+					}
+					if (p + 1 == text.length || OrgDocument.isBlankChar(text[p + 1]) || text[p + 1] == '+') continue
+				} else if (c == ':') {
+					if (p + 1 == text.length || OrgDocument.isBlankChar(text[p + 1])) continue
 				}
-				rest = rest.replace(RANGE, " ")
-				for (m in DiarySexp.STAMP.findAll(rest)) {
-					DiarySexp.parse(m.groupValues[1])?.let { sexps.add(it) }
-				}
-				rest = rest.replace(DiarySexp.STAMP, " ")
-				for (m in Timestamp.ACTIVE.findAll(rest)) Timestamp.parse(m.value)?.takeIf { it.active }?.let { stamps.add(it) }
+				if (i != s.planningLine) scanLine(text)
 			}
-			return AgendaText(stamps, ranges, sexps)
+			return AgendaText(stamps ?: emptyList(), ranges ?: emptyList(), sexps ?: emptyList())
 		}
 	}
 }

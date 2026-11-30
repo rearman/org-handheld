@@ -2,6 +2,7 @@ package com.rearman.orgpalm.org
 
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 // One field of an entry set to a new value. Null clears the field.
@@ -97,13 +98,32 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 	// Whether a change of [h] in [file] to [keyword] logs a note, so that the form asks for one, as
 	// setState and repeat write it: the state line of a keyword marked "@" (on entry, or on leaving the
 	// old state), a CLOSING NOTE per org-log-done, or on a repeat a line per org-log-repeat.
-	fun asksNote(file: OrgFile, h: Heading, keyword: String?): Boolean = Buffer(file).asksNote(h.start, keyword)
+	fun asksNote(file: OrgFile, h: Heading, keyword: String?): Boolean {
+		val old = file.headline(h).keyword
+		if (keyword == null || old == keyword) return false
+		val keywords = file.keywords
+		val fileSettings = file.settings
+		val nowDone = keywords.isDone(keyword) && !keywords.isDone(old)
+		val logging = fileSettings.logDone != LogMode.NONE || keywords.sequences.any { it.logs.isNotEmpty() }
+		val log = if (!logging) null else keywords.logOf(keyword)?.enter?.takeIf { it != LogMode.NONE }
+			?: keywords.logOf(old)?.leave?.takeIf { it != LogMode.NONE }
+		val closing = logging && nowDone && fileSettings.logDone != LogMode.NONE && log == null && fileSettings.logDone == LogMode.NOTE
+		if (nowDone && (repeatingStamps(file.document.lines, h.start, h.end).firstOrNull()?.repeater?.value ?: 0) > 0) {
+			return when {
+				log != null -> log == LogMode.NOTE || fileSettings.logRepeat == LogMode.NOTE
+				closing -> true
+				else -> fileSettings.logRepeat == LogMode.NOTE
+			}
+		}
+		return log == LogMode.NOTE || closing
+	}
 
 	private fun update(file: OrgFile, edit: Edit.Update): WriteResult {
 		val h = locate(file, edit.anchor) ?: return WriteResult.Conflict
-		val entry = file.entry(h)
-		if (locked(entry, edit.changes)) return WriteResult.Locked
-		validateChanges(file, h, entry.state, entry.priority, edit.changes)?.let { return it }
+		val planning = file.section(h).planning(file.document.lines)
+		if (locked(planning, edit.changes)) return WriteResult.Locked
+		val head = file.headline(h)
+		validateChanges(file, h, head.keyword, head.priority, edit.changes)?.let { return it }
 		val buf = Buffer(file)
 		buf.applyChanges(h.start, edit.changes)
 		return WriteResult.Written(buf.render(), h.start)
@@ -119,12 +139,24 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 	): WriteResult.Blocked? {
 		var curState = oldState
 		var curPriority = oldPriority
+		var cachedRepeating: List<Timestamp>? = null
 		for (c in changes) {
 			when (c) {
 				is FieldChange.State -> {
 					if (c.keyword != curState) {
-						if (c.keyword != null && c.keyword !in file.keywords.all) {
+						if (c.keyword != null && c.keyword !in file.keywords.allSet) {
 							return WriteResult.Blocked("Not a TODO keyword of this file: ${c.keyword}")
+						}
+						if (h != null) {
+							file.blocker(h, curState, c.keyword)?.let { return WriteResult.Blocked(it) }
+							val nowDone = file.keywords.isDone(c.keyword) && !file.keywords.isDone(curState)
+							if (nowDone && c.keyword != null) {
+								val repeating = cachedRepeating ?: repeatingStamps(file.document.lines, h.start, h.end).also { cachedRepeating = it }
+								val repeats = (repeating.firstOrNull()?.repeater?.value ?: 0) > 0
+								if (repeats && repeating.any { it.repeater?.unit == RepeatUnit.HOUR && it.start == null }) {
+									return WriteResult.Blocked("Cannot repeat in hours w/o a time")
+								}
+							}
 						}
 						curState = c.keyword
 					}
@@ -140,26 +172,14 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 				else -> {}
 			}
 		}
-		val state = changes.filterIsInstance<FieldChange.State>().lastOrNull()
-		if (state != null && h != null) {
-			file.blocker(h, oldState, state.keyword)?.let { return WriteResult.Blocked(it) }
-			val nowDone = file.keywords.isDone(state.keyword) && !file.keywords.isDone(oldState)
-			if (nowDone && state.keyword != null) {
-				val repeating = Buffer(file).repeatingStamps(h.start)
-				val repeats = (repeating.firstOrNull()?.repeater?.value ?: 0) > 0
-				if (repeats && repeating.any { it.repeater?.unit == RepeatUnit.HOUR && it.start == null }) {
-					return WriteResult.Blocked("Cannot repeat in hours w/o a time")
-				}
-			}
-		}
 		return null
 	}
 
 	// True when a change sets a planning keyword whose stamp does not parse.
-	private fun locked(entry: Entry, changes: List<FieldChange>): Boolean = changes.any { c ->
+	private fun locked(planning: Planning, changes: List<FieldChange>): Boolean = changes.any { c ->
 		when (c) {
-			is FieldChange.Scheduled -> entry.scheduledLocked
-			is FieldChange.Deadline -> entry.deadlineLocked
+			is FieldChange.Scheduled -> planning.scheduledLocked
+			is FieldChange.Deadline -> planning.deadlineLocked
 			else -> false
 		}
 	}
@@ -193,13 +213,31 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 		if (target != null && target.start >= h.start && target.start < h.subtreeEnd) {
 			return WriteResult.Blocked("Cannot refile a subtree into itself")
 		}
-		val cut = Buffer(file)
-		val span = cut.lines.subList(h.start, h.subtreeEnd).toList()
-		cut.lines.subList(h.start, h.subtreeEnd).clear()
-		val rest = OrgFile.parse(file.path, cut.render(), file.settings)
-		val targetStart = target?.let { if (it.start > h.start) it.start - span.size else it.start }
-		val moved = rest.document.headings.firstOrNull { it.start == targetStart }
-		return pasteSubtree(rest, moved, span, h.level)
+		val buf = Buffer(file)
+		val span = buf.lines.subList(h.start, h.subtreeEnd).toList()
+		val cutLen = span.size
+		buf.lines.subList(h.start, h.subtreeEnd).clear()
+		val at = when {
+			file.settings.refilePosition == Position.LAST -> {
+				if (target == null) buf.lines.size
+				else if (target.subtreeEnd > h.start) target.subtreeEnd - cutLen else target.subtreeEnd
+			}
+			target != null -> if (target.end > h.start) target.end - cutLen else target.end
+			else -> {
+				var firstAfterTop = buf.lines.size
+				for (x in file.document.headings) {
+					if (x.start >= h.start && x.start < h.subtreeEnd) continue
+					val shifted = if (x.start > h.start) x.start - cutLen else x.start
+					if (shifted > 0) {
+						firstAfterTop = shifted
+						break
+					}
+				}
+				firstAfterTop
+			}
+		}
+		buf.paste(at, span, (target?.level ?: 0) + 1 - h.level)
+		return WriteResult.Written(buf.render(), at)
 	}
 
 	// The subtree [span] of level [level] pasted under [target] in [file] (at level 1 w/o a target), as
@@ -476,25 +514,6 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 			alignTags(hi)
 		}
 
-		// The note test of setState and repeat, w/o the edit.
-		fun asksNote(hi: Int, keyword: String?): Boolean {
-			val old = headline(hi).groups[2]?.value
-			if (keyword == null || old == keyword) return false
-			val nowDone = keywords.isDone(keyword) && !keywords.isDone(old)
-			val logging = settings.logDone != LogMode.NONE || keywords.sequences.any { it.logs.isNotEmpty() }
-			val log = if (!logging) null else keywords.logOf(keyword)?.enter?.takeIf { it != LogMode.NONE }
-				?: keywords.logOf(old)?.leave?.takeIf { it != LogMode.NONE }
-			val closing = logging && nowDone && settings.logDone != LogMode.NONE && log == null && settings.logDone == LogMode.NOTE
-			if (nowDone && repeats(hi)) {
-				return when {
-					log != null -> log == LogMode.NOTE || settings.logRepeat == LogMode.NOTE
-					closing -> true
-					else -> settings.logRepeat == LogMode.NOTE
-				}
-			}
-			return log == LogMode.NOTE || closing
-		}
-
 		// The lines of a state change log, as org-log-note-headings' "State %-12s from %-12S %t" gives
 		// them, w/ the note when [how] asks for one.
 		private fun stateLine(state: String, from: String, how: LogMode, note: String?): List<String> =
@@ -527,13 +546,9 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 
 		// The active timestamps of the entry that carry a repeater (habits too), in file order: those
 		// that org-repeat-re finds.
-		fun repeatingStamps(hi: Int): List<Timestamp> = repeating(hi)
-
 		private fun repeating(hi: Int): List<Timestamp> {
 			val s = section(hi)
-			return (s.start until s.end).flatMap { i ->
-				Timestamp.ACTIVE.findAll(lines[i].text).mapNotNull { Timestamp.parse(it.value)?.takeIf { ts -> ts.repeater != null } }.toList()
-			}
+			return repeatingStamps(lines, s.start, s.end)
 		}
 
 		// org-get-repeat: the first repeating timestamp of the entry decides, and a count of zero
@@ -598,10 +613,28 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 			when (r.mark) {
 				".+" -> t = if (r.unit == RepeatUnit.HOUR) t.at(now()) else t.copy(date = today)
 				"++" -> if (n > 0) {
-					do {
-						t = t.shifted(n, r.unit)
-					} while (if (r.unit == RepeatUnit.HOUR) !t.moment.isAfter(now()) else !t.date.isAfter(today))
-					t = t.shifted(-n, r.unit)
+					when (r.unit) {
+						RepeatUnit.DAY, RepeatUnit.WEEK -> {
+							if (!t.date.isAfter(today)) {
+								val stepDays = if (r.unit == RepeatUnit.WEEK) 7L * n else n
+								val steps = ChronoUnit.DAYS.between(t.date, today) / stepDays
+								if (steps > 0) t = t.copy(date = t.date.plusDays(steps * stepDays))
+							}
+						}
+						RepeatUnit.HOUR -> {
+							val current = now()
+							if (!t.moment.isAfter(current)) {
+								val steps = ChronoUnit.HOURS.between(t.moment, current) / n
+								if (steps > 0) t = t.shifted(steps * n, RepeatUnit.HOUR)
+							}
+						}
+						RepeatUnit.MONTH, RepeatUnit.YEAR -> {
+							do {
+								t = t.shifted(n, r.unit)
+							} while (!t.date.isAfter(today))
+							t = t.shifted(-n, r.unit)
+						}
+					}
 				}
 			}
 			// The last step is org-timestamp-change w/ suppress-tmp-delay, which drops a "--N" delay.
@@ -652,7 +685,7 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 				val text = lines[i].text
 				when {
 					OrgDocument.isBlank(text) || CLOCK_LINE.matches(text) -> i++
-					Section.DRAWER.matches(text) -> i = ((i + 1 until s.end).firstOrNull { Section.END.matches(lines[it].text) } ?: return i) + 1
+					Section.isDrawerLine(text) -> i = ((i + 1 until s.end).firstOrNull { Section.isEndLine(lines[it].text) } ?: return i) + 1
 					else -> return i
 				}
 			}
@@ -667,7 +700,7 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 			val s = section(hi)
 			val open = Regex("[ \\t]*:" + Regex.escape(name) + ":[ \\t]*", RegexOption.IGNORE_CASE)
 			for (i in s.metaEnd until s.end) {
-				if (open.matches(lines[i].text) && (i + 1 until s.end).any { Section.END.matches(lines[it].text) }) return i
+				if (open.matches(lines[i].text) && (i + 1 until s.end).any { Section.isEndLine(lines[it].text) }) return i
 			}
 			val at = s.metaEnd
 			val texts = listOf(":$name:", ":END:")
@@ -899,6 +932,18 @@ class OrgWriter(private val clock: () -> LocalDateTime, private val settings: Or
 	companion object {
 		// A clock line, as org-clock-line-re finds one.
 		private val CLOCK_LINE = Regex("[ \\t]*CLOCK:.*", RegexOption.DOT_MATCHES_ALL)
+
+		private fun repeatingStamps(lines: List<Line>, start: Int, end: Int): List<Timestamp> {
+			val out = ArrayList<Timestamp>()
+			for (i in start until end) {
+				val text = lines[i].text
+				if (text.indexOf('<') < 0) continue
+				for (m in Timestamp.ACTIVE.findAll(text)) {
+					Timestamp.parse(m.value)?.takeIf { it.repeater != null }?.let { out.add(it) }
+				}
+			}
+			return out
+		}
 	}
 }
 

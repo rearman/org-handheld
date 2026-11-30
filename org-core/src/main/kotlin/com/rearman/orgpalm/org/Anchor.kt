@@ -22,27 +22,54 @@ data class Anchor(val lineIndex: Int, val headingLine: String, val sectionText: 
 			return Anchor(h.start, line, text, copies)
 		}
 
-		// O(N) anchor-count table built once per OrgFile so OrgFile.entries builds anchors in O(N).
-		internal fun counts(doc: OrgDocument): Map<Pair<String, String>, Int> {
-			val map = HashMap<Pair<String, String>, Int>(doc.headings.size * 2)
-			for (h in doc.headings) {
-				val key = doc.lines[h.start].text to sectionText(doc, h)
-				map[key] = (map[key] ?: 0) + 1
+		// O(N) anchor table built once per OrgFile so OrgFile.entries builds anchors without joining
+		// each heading's section text twice.
+		internal fun table(doc: OrgDocument): AnchorTable {
+			val headings = doc.headings
+			val texts = Array(headings.size) { "" }
+			val counts = HashMap<Pair<String, String>, Int>(headings.size * 2)
+			for (i in headings.indices) {
+				val h = headings[i]
+				val text = sectionText(doc, h)
+				texts[i] = text
+				val key = doc.lines[h.start].text to text
+				counts[key] = (counts[key] ?: 0) + 1
 			}
-			return map
-		}
-
-		internal fun of(doc: OrgDocument, h: Heading, counts: Map<Pair<String, String>, Int>): Anchor {
-			val line = doc.lines[h.start].text
-			val text = sectionText(doc, h)
-			return Anchor(h.start, line, text, counts[line to text] ?: 1)
+			return AnchorTable(texts, counts)
 		}
 
 		fun subtreeText(doc: OrgDocument, h: Heading): String =
 			doc.lines.subList(h.start, h.subtreeEnd).joinToString("\n") { it.text }
 
-		internal fun sectionText(doc: OrgDocument, h: Heading): String =
-			doc.lines.subList(h.start + 1, h.end).joinToString("\n") { it.text }
+		internal fun sectionText(doc: OrgDocument, h: Heading): String {
+			val from = h.start + 1
+			val to = h.end
+			return when (to - from) {
+				0 -> ""
+				1 -> doc.lines[from].text
+				else -> {
+					var cap = to - from - 1
+					for (i in from until to) cap += doc.lines[i].text.length
+					val sb = StringBuilder(cap)
+					for (i in from until to) {
+						if (i > from) sb.append('\n')
+						sb.append(doc.lines[i].text)
+					}
+					sb.toString()
+				}
+			}
+		}
+	}
+}
+
+internal class AnchorTable(
+	private val sectionTexts: Array<String>,
+	private val counts: Map<Pair<String, String>, Int>,
+) {
+	fun anchorAt(doc: OrgDocument, index: Int, h: Heading): Anchor {
+		val line = doc.lines[h.start].text
+		val text = sectionTexts[index]
+		return Anchor(h.start, line, text, counts[line to text] ?: 1)
 	}
 }
 
@@ -52,9 +79,22 @@ data class Anchor(val lineIndex: Int, val headingLine: String, val sectionText: 
 // a heading that had copies and left its line.
 fun locate(file: OrgFile, anchor: Anchor): Heading? {
 	val doc = file.document
-	val matches = { h: Heading -> doc.lines[h.start].text == anchor.headingLine && Anchor.sectionText(doc, h) == anchor.sectionText }
-	val atIndex = doc.headings.firstOrNull { it.start == anchor.lineIndex }
-	if (atIndex != null && matches(atIndex)) return atIndex
+	val headings = doc.headings
+	val lines = doc.lines
+	val idx = headings.binarySearchBy(anchor.lineIndex) { it.start }
+	if (idx >= 0) {
+		val atIndex = headings[idx]
+		if (lines[atIndex.start].text == anchor.headingLine && Anchor.sectionText(doc, atIndex) == anchor.sectionText) {
+			return atIndex
+		}
+	}
 	if (anchor.copies != 1) return null
-	return doc.headings.filter(matches).singleOrNull()
+	var found: Heading? = null
+	for (h in headings) {
+		if (lines[h.start].text == anchor.headingLine && Anchor.sectionText(doc, h) == anchor.sectionText) {
+			if (found != null) return null
+			found = h
+		}
+	}
+	return found
 }

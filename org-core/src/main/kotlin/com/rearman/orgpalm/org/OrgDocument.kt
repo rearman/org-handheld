@@ -1,5 +1,7 @@
 package com.rearman.orgpalm.org
 
+import java.util.Locale
+
 // One source line: its text w/o the terminator, and the terminator itself: "\n", "\r\n", or "" for a
 // last line that has none.
 data class Line(val text: String, val eol: String) {
@@ -47,24 +49,39 @@ class OrgDocument private constructor(val bom: Boolean, val lines: List<Line>) {
 	init {
 		val offsets = IntArray(lines.size + 1)
 		offsets[0] = if (bom) 1 else 0
-		for (i in lines.indices) offsets[i + 1] = offsets[i] + lines[i].text.length + lines[i].eol.length
-		val starts = lines.indices.filter { headingLevel(lines[it].text) > 0 }
-		val levels = IntArray(starts.size) { headingLevel(lines[starts[it]].text) }
-		val subtreeEnds = IntArray(starts.size) { lines.size }
-		val pending = ArrayDeque<Int>()
-		for (k in starts.indices) {
-			while (pending.isNotEmpty() && levels[pending.last()] >= levels[k]) {
-				subtreeEnds[pending.removeLast()] = starts[k]
-			}
-			pending.addLast(k)
+		var headingCount = 0
+		for (i in lines.indices) {
+			val line = lines[i]
+			offsets[i + 1] = offsets[i] + line.text.length + line.eol.length
+			if (headingLevel(line.text) > 0) headingCount++
 		}
-		val all = ArrayList<Heading>(starts.size)
+		val starts = IntArray(headingCount)
+		val levels = IntArray(headingCount)
+		var idx = 0
+		for (i in lines.indices) {
+			val lv = headingLevel(lines[i].text)
+			if (lv > 0) {
+				starts[idx] = i
+				levels[idx] = lv
+				idx++
+			}
+		}
+		val subtreeEnds = IntArray(headingCount) { lines.size }
+		val pending = IntArray(headingCount)
+		var topPending = 0
+		for (k in 0 until headingCount) {
+			while (topPending > 0 && levels[pending[topPending - 1]] >= levels[k]) {
+				subtreeEnds[pending[--topPending]] = starts[k]
+			}
+			pending[topPending++] = k
+		}
+		val all = ArrayList<Heading>(headingCount)
 		val top = ArrayList<Heading>()
 		val stack = ArrayDeque<Heading>()
-		for (k in starts.indices) {
+		for (k in 0 until headingCount) {
 			val s = starts[k]
 			val level = levels[k]
-			val end = if (k + 1 < starts.size) starts[k + 1] else lines.size
+			val end = if (k + 1 < headingCount) starts[k + 1] else lines.size
 			val subtreeEnd = subtreeEnds[k]
 			val h = Heading(level, s, end, subtreeEnd, offsets[s], offsets[end], offsets[subtreeEnd])
 			while (stack.isNotEmpty() && stack.last().level >= level) stack.removeLast()
@@ -75,17 +92,29 @@ class OrgDocument private constructor(val bom: Boolean, val lines: List<Line>) {
 		}
 		headings = all
 		roots = top
-		headerEnd = starts.firstOrNull() ?: lines.size
+		headerEnd = if (headingCount > 0) starts[0] else lines.size
+	}
+
+	private val keywordsByName: Map<String, List<String>> by lazy {
+		val map = HashMap<String, MutableList<String>>()
+		for (line in lines) {
+			val text = line.text
+			var p = 0
+			while (p < text.length && isBlankChar(text[p])) p++
+			if (p + 2 >= text.length || text[p] != '#' || text[p + 1] != '+') continue
+			val colon = text.indexOf(':', p + 2)
+			if (colon < p + 2) continue
+			val key = text.substring(p + 2, colon).uppercase(Locale.ROOT)
+			map.getOrPut(key) { ArrayList(2) }.add(text.substring(colon + 1))
+		}
+		map
 	}
 
 	fun render(): String = render(bom, lines)
 
 	// The values of every "#+NAME:" line (case aside), in file order, each w/ the text after the colon
 	// as written. Limit: a line inside a block counts, where Org's org-collect-keywords would skip it.
-	fun keywordValues(name: String): List<String> {
-		val re = Regex("""[ \t]*#\+""" + Regex.escape(name) + """:(.*)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-		return lines.mapNotNull { re.matchEntire(it.text)?.groupValues?.get(1) }
-	}
+	fun keywordValues(name: String): List<String> = keywordsByName[name.uppercase(Locale.ROOT)] ?: emptyList()
 
 	// The lines of a heading's own section, the heading line first.
 	fun sectionLines(h: Heading): List<Line> = lines.subList(h.start, h.end)
@@ -95,21 +124,25 @@ class OrgDocument private constructor(val bom: Boolean, val lines: List<Line>) {
 
 		fun parse(text: String): OrgDocument {
 			val bom = text.startsWith(BOM)
-			return OrgDocument(bom, splitLines(if (bom) text.substring(1) else text))
+			return OrgDocument(bom, splitLines(text, if (bom) 1 else 0))
 		}
 
-		fun render(bom: Boolean, lines: List<Line>): String = buildString {
-			if (bom) append(BOM)
-			for (line in lines) append(line.text).append(line.eol)
+		fun render(bom: Boolean, lines: List<Line>): String {
+			var cap = if (bom) 1 else 0
+			for (line in lines) cap += line.text.length + line.eol.length
+			val sb = StringBuilder(cap)
+			if (bom) sb.append(BOM)
+			for (line in lines) sb.append(line.text).append(line.eol)
+			return sb.toString()
 		}
 
 		// Split text into lines as Emacs reads them: CRLF lines when every line ending in the file is
 		// CRLF, else LF lines w/ any carriage return kept as text (Emacs shows it as ^M). An edit then
 		// treats a stray CR as Org does.
-		fun splitLines(text: String): List<Line> {
-			val crlf = allCrlf(text)
-			val out = ArrayList<Line>()
-			var i = 0
+		fun splitLines(text: String, startIndex: Int = 0): List<Line> {
+			val crlf = allCrlf(text, startIndex)
+			val out = ArrayList<Line>(maxOf(16, (text.length - startIndex) / 40))
+			var i = startIndex
 			while (i < text.length) {
 				val nl = text.indexOf('\n', i)
 				if (nl < 0) {
@@ -122,11 +155,11 @@ class OrgDocument private constructor(val bom: Boolean, val lines: List<Line>) {
 			return out
 		}
 
-		private fun allCrlf(text: String): Boolean {
+		private fun allCrlf(text: String, startIndex: Int): Boolean {
 			var seen = false
-			var nl = text.indexOf('\n')
+			var nl = text.indexOf('\n', startIndex)
 			while (nl >= 0) {
-				if (nl == 0 || text[nl - 1] != '\r') return false
+				if (nl <= startIndex || text[nl - 1] != '\r') return false
 				seen = true
 				nl = text.indexOf('\n', nl + 1)
 			}
@@ -219,27 +252,65 @@ class Section private constructor(
 
 	companion object {
 		internal val PLANNING_LINE = Regex("^[ \\t]*(?:${PlanKey.ALTERNATION}):")
-		private val PROPERTIES = Regex("[ \\t]*:PROPERTIES:[ \\t]*", RegexOption.IGNORE_CASE)
-		internal val END = Regex("[ \\t]*:END:[ \\t]*", RegexOption.IGNORE_CASE)
 		internal val DRAWER = Regex("[ \\t]*:[\\w-]+:[ \\t]*")
 		private val PROPERTY_LINE = Regex("[ \\t]*:(\\S+?):(?:[ \\t]+(.*?))?[ \\t]*", RegexOption.DOT_MATCHES_ALL)
 
+		private fun firstNonBlank(text: String): Int {
+			var i = 0
+			while (i < text.length && OrgDocument.isBlankChar(text[i])) i++
+			return i
+		}
+
+		private fun equalsTrimmed(text: String, target: String): Boolean {
+			val start = firstNonBlank(text)
+			val end = OrgDocument.blankStart(text, text.length, start)
+			return end - start == target.length && text.regionMatches(start, target, 0, target.length, ignoreCase = true)
+		}
+
+		internal fun isEndLine(text: String): Boolean = equalsTrimmed(text, ":END:")
+
+		private fun isPropertiesLine(text: String): Boolean = equalsTrimmed(text, ":PROPERTIES:")
+
+		internal fun isDrawerLine(text: String): Boolean {
+			val p = firstNonBlank(text)
+			return p < text.length && text[p] == ':' && DRAWER.matches(text)
+		}
+
+		private fun isPlanningLine(text: String): Boolean {
+			val p = firstNonBlank(text)
+			if (p >= text.length) return false
+			val c = text[p]
+			if (c != 'C' && c != 'D' && c != 'S') return false
+			return PLANNING_LINE.containsMatchIn(text) && PlanKey.ANY.containsMatchIn(text)
+		}
+
 		// The stamp of a line that holds one active timestamp and naught else, or null.
-		fun stampOf(text: String): Timestamp? = Timestamp.parse(text.trim { OrgDocument.isBlankChar(it) })?.takeIf { it.active }
+		fun stampOf(text: String): Timestamp? {
+			val p = firstNonBlank(text)
+			if (p >= text.length || text[p] != '<') return null
+			val end = OrgDocument.blankStart(text, text.length, p)
+			if (end - p < 12 || text[end - 1] != '>') return null
+			return Timestamp.parse(if (p == 0 && end == text.length) text else text.substring(p, end))?.takeIf { it.active }
+		}
 
 		// Read the section of the heading at line [start].
 		fun of(lines: List<Line>, start: Int): Section {
 			var end = start + 1
 			while (end < lines.size && OrgDocument.headingLevel(lines[end].text) == 0) end++
+			return of(lines, start, end)
+		}
+
+		// Read the section of the heading at line [start] when its [end] is already known.
+		fun of(lines: List<Line>, start: Int, end: Int): Section {
 			var i = start + 1
 			var planning: Int? = null
-			if (i < end && PLANNING_LINE.containsMatchIn(lines[i].text) && PlanKey.ANY.containsMatchIn(lines[i].text)) {
+			if (i < end && isPlanningLine(lines[i].text)) {
 				planning = i
 				i++
 			}
 			var drawerStart: Int? = null
 			var drawerEnd: Int? = null
-			if (i < end && PROPERTIES.matches(lines[i].text)) {
+			if (i < end && isPropertiesLine(lines[i].text)) {
 				val close = closeOf(lines, i, end)
 				if (close != null) {
 					drawerStart = i
@@ -257,13 +328,13 @@ class Section private constructor(
 
 		// The :END: line that closes the drawer opened at [open], within the section.
 		private fun closeOf(lines: List<Line>, open: Int, end: Int): Int? {
-			for (j in open + 1 until end) if (END.matches(lines[j].text)) return j
+			for (j in open + 1 until end) if (isEndLine(lines[j].text)) return j
 			return null
 		}
 
 		private fun skipDrawers(lines: List<Line>, from: Int, end: Int): Int {
 			var i = from
-			while (i < end && DRAWER.matches(lines[i].text) && !END.matches(lines[i].text)) {
+			while (i < end && isDrawerLine(lines[i].text) && !isEndLine(lines[i].text)) {
 				val close = closeOf(lines, i, end) ?: break
 				i = close + 1
 			}
