@@ -17,6 +17,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,10 +27,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 // A parsed file & the document it came from.
 data class Loaded(val uri: Uri, val file: OrgFile)
@@ -77,14 +84,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	private val errorFlow = MutableStateFlow<String?>(null)
 	val error: StateFlow<String?> = errorFlow
 
+	// Conflated trigger so repeated walk() calls coalesce into at most one follow-up walk.
+	private val walkTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
 	init {
 		viewModelScope.launch { stores.seed() }
+		viewModelScope.launch(Dispatchers.IO) {
+			walkTrigger.collect {
+				busy.withLock { walkLocked() }
+			}
+		}
 	}
 
 	// Walks every folder & re-reads each file whose size or time changed, under the stored settings.
 	fun walk() {
 		todayFlow.value = LocalDate.now()
-		viewModelScope.launch(Dispatchers.IO) { busy.withLock { walkLocked() } }
+		walkTrigger.tryEmit(Unit)
 	}
 
 	private suspend fun walkLocked() {
@@ -108,18 +123,36 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 					if (seenDocKeys.add(docKey)) found[uri] = f
 				}
 			}
-			cache.refresh(found) { uri, f ->
-				try {
-					OrgFile.parse(f.path, storage.read(uri), s).also { it.entries }
-				} catch (e: CancellationException) {
-					throw e
-				} catch (e: Exception) {
-					errors.add("${f.path}: ${e.message ?: e}")
-					null
+			val stale = cache.stale(found)
+			if (stale.isNotEmpty()) {
+				val sem = Semaphore(WALK_CONCURRENCY)
+				val parsed = ConcurrentHashMap<Uri, OrgFile>(stale.size)
+				val readErrors = Collections.synchronizedList(ArrayList<String>())
+				coroutineScope {
+					for ((uri, f) in stale) {
+						launch(Dispatchers.IO) {
+							sem.withPermit {
+								try {
+									val text = storage.read(uri)
+									val file = withContext(Dispatchers.Default) {
+										OrgFile.parse(f.path, text, s).also { it.entries }
+									}
+									parsed[uri] = file
+								} catch (e: CancellationException) {
+									throw e
+								} catch (e: Exception) {
+									readErrors.add("${f.path}: ${e.message ?: e}")
+								}
+							}
+						}
+					}
 				}
+				errors.addAll(readErrors)
+				cache.apply(found, parsed)
+			} else {
+				cache.apply(found, emptyMap())
 			}
-			loadedFlow.value = cache.files.map { (uri, file) -> Loaded(uri, file) }
-			Alarms.schedule(getApplication<Application>(), loadedFlow.value)
+			publishLoaded()
 			errorFlow.value = errors.takeIf { it.isNotEmpty() }?.joinToString("\n")
 		} catch (e: CancellationException) {
 			throw e
@@ -130,13 +163,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
 	// Keeps read & write access to a picked folder across restarts, adds it flat, & walks.
 	fun addFolder(uri: Uri) {
-		val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-		val taken = runCatching { getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags) }
-		if (taken.isFailure) {
-			errorFlow.value = taken.exceptionOrNull()?.message ?: "Could not persist folder permission."
-			return
-		}
 		viewModelScope.launch(Dispatchers.IO) {
+			val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+			val taken = runCatching { getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags) }
+			if (taken.isFailure) {
+				errorFlow.value = taken.exceptionOrNull()?.message ?: "Could not persist folder permission."
+				return@launch
+			}
 			busy.withLock {
 				stores.addFolder(uri.toString())
 				walkLocked()
@@ -157,13 +190,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
 	// Puts a newly picked folder in the place of [folder], w/ its subfolder switch, & walks.
 	fun replaceFolder(folder: Folder, uri: Uri) {
-		val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-		val taken = runCatching { getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags) }
-		if (taken.isFailure) {
-			errorFlow.value = taken.exceptionOrNull()?.message ?: "Could not persist folder permission."
-			return
-		}
 		viewModelScope.launch(Dispatchers.IO) {
+			val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+			val taken = runCatching { getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags) }
+			if (taken.isFailure) {
+				errorFlow.value = taken.exceptionOrNull()?.message ?: "Could not persist folder permission."
+				return@launch
+			}
 			busy.withLock {
 				stores.replaceFolder(folder.uri, uri.toString())
 				if (uri.toString() != folder.uri) release(folder.uri)
@@ -187,14 +220,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		}
 	}
 
-	// Stores the settings & reads every file again under them.
+	// Stores the settings & capture target atomically; when OrgSettings changed, re-wraps cached
+	// documents in memory instead of re-reading from SAF.
 	fun saveSettings(settings: OrgSettings, target: CaptureTarget) {
 		viewModelScope.launch(Dispatchers.IO) {
 			busy.withLock {
-				stores.saveSettings(settings)
-				stores.setCaptureTarget(target)
-				cache.clear()
-				walkLocked()
+				val prev = stores.settings.first()
+				stores.saveSettings(settings, target)
+				if (settings != prev) {
+					withContext(Dispatchers.Default) {
+						cache.remap { old -> OrgFile(old.path, old.document, settings).also { it.entries } }
+					}
+					publishLoaded()
+				}
 			}
 		}
 	}
@@ -217,14 +255,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		return OrgWriter({ LocalDateTime.now() }, s).asksNote(file, h, keyword)
 	}
 
-	// Reads the file fresh, applies [edit], & writes the whole file at once (DESIGN.md section 4 rule 3),
-	// then walks, so that the cache holds the written text. Runs in viewModelScope so dismissing the
-	// sheet or rotating cannot cancel an in-flight write.
+	// Reads the file fresh, applies [edit], writes the whole file at once (DESIGN.md section 4 rule 3),
+	// & updates the cache in place so the UI reflects the write immediately without a full SAF walk.
+	// Runs in viewModelScope so dismissing the sheet or rotating cannot cancel an in-flight write.
 	suspend fun save(uri: Uri, edit: Edit): Saved = locked {
 		val s = stores.settings.first()
 		val path = current(uri)?.path ?: uri.lastPathSegment ?: ""
-		val result = OrgWriter({ LocalDateTime.now() }, s).apply(OrgFile.parse(path, storage.read(uri), s), edit)
-		if (result is WriteResult.Written) write(uri, result.text)
+		val before = storage.read(uri)
+		val result = OrgWriter({ LocalDateTime.now() }, s).apply(OrgFile.parse(path, before, s), edit)
+		if (result is WriteResult.Written) {
+			writeAndCache(uri, path, result.text, before, s)
+			publishLoaded()
+		}
 		saved(result)
 	}
 
@@ -239,37 +281,47 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		return locked {
 			val s = stores.settings.first()
 			val w = OrgWriter({ LocalDateTime.now() }, s)
-			val subtree = w.subtree(storage.read(source), anchor) ?: return@locked Saved.Conflict
-			val into = w.refileIn(storage.read(dest), target, subtree)
+			val srcPath = current(source)?.path ?: source.lastPathSegment ?: ""
+			val dstPath = current(dest)?.path ?: dest.lastPathSegment ?: ""
+			val srcBefore = storage.read(source)
+			val subtree = w.subtree(srcBefore, anchor) ?: return@locked Saved.Conflict
+			val dstBefore = storage.read(dest)
+			val into = w.refileIn(dstBefore, target, subtree)
 			if (into !is WriteResult.Written) return@locked saved(into)
-			write(dest, into.text)
+			writeAndCache(dest, dstPath, into.text, dstBefore, s)
 			try {
-				when (val out = w.refileOut(storage.read(source), subtree)) {
+				val srcFresh = storage.read(source)
+				when (val out = w.refileOut(srcFresh, subtree)) {
 					is WriteResult.Written -> {
-						write(source, out.text)
+						writeAndCache(source, srcPath, out.text, srcFresh, s)
+						publishLoaded()
 						Saved.Done
 					}
-					else -> Saved.CopyLeft
+					else -> {
+						publishLoaded()
+						Saved.CopyLeft
+					}
 				}
 			} catch (e: CancellationException) {
 				throw e
 			} catch (_: Exception) {
+				publishLoaded()
 				Saved.CopyLeft
 			}
 		}
 	}
 
 	// Creates [name] in [folder] on the user's request, & walks.
-	suspend fun createFile(folder: Folder, name: String): Saved = locked {
+	suspend fun createFile(folder: Folder, name: String): Saved = locked(walkOnDone = true) {
 		storage.create(folder, name) ?: return@locked Saved.Failed("The folder refused a new file $name")
 		Saved.Done
 	}
 
-	// Executes [body] & a subsequent walk inside viewModelScope + NonCancellable so UI dismissal or
-	// rotation cannot abort a write mid-stream or leave the cache/alarms stale.
-	private suspend fun locked(body: suspend () -> Saved): Saved = viewModelScope.async(Dispatchers.IO) {
-		withContext(NonCancellable) {
-			busy.withLock {
+	// Executes [body] inside viewModelScope, narrowing NonCancellable to the write & cache update
+	// (not waiting on [busy]) so UI dismissal or rotation cannot abort an in-flight write.
+	private suspend fun locked(walkOnDone: Boolean = false, body: suspend () -> Saved): Saved = viewModelScope.async(Dispatchers.IO) {
+		busy.withLock {
+			withContext(NonCancellable) {
 				val out = try {
 					body()
 				} catch (e: CancellationException) {
@@ -277,15 +329,32 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 				} catch (e: Exception) {
 					Saved.Failed(e.message ?: e.toString())
 				}
-				walkLocked()
+				val needsWalk = when (out) {
+					Saved.Done -> walkOnDone
+					Saved.Locked, is Saved.Blocked -> false
+					Saved.Conflict, Saved.CopyLeft, is Saved.Failed -> true
+				}
+				if (needsWalk) walkLocked()
 				out
 			}
 		}
 	}.await()
 
-	private fun write(uri: Uri, text: String) {
-		storage.write(uri, text)
-		cache.forget(uri)
+	private suspend fun writeAndCache(uri: Uri, path: String, text: String, backupText: String, settings: OrgSettings) {
+		storage.write(uri, text, backupText)
+		val stamp = storage.stamp(uri)
+		val parsed = withContext(Dispatchers.Default) {
+			OrgFile.parse(path, text, settings).also { it.entries }
+		}
+		cache.put(uri, path, stamp, parsed)
+	}
+
+	private fun publishLoaded() {
+		val updated = cache.files.map { (uri, file) -> Loaded(uri, file) }
+		loadedFlow.value = updated
+		viewModelScope.launch(Dispatchers.IO) {
+			Alarms.schedule(getApplication<Application>(), updated)
+		}
 	}
 
 	private fun saved(result: WriteResult): Saved = when (result) {
@@ -293,5 +362,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 		WriteResult.Conflict -> Saved.Conflict
 		WriteResult.Locked -> Saved.Locked
 		is WriteResult.Blocked -> Saved.Blocked(result.reason)
+	}
+
+	private companion object {
+		const val WALK_CONCURRENCY = 4
 	}
 }

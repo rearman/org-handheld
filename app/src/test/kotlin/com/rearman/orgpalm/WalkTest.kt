@@ -95,4 +95,35 @@ class WalkTest {
 		)
 		assertEquals(listOf("u", "r"), reads)
 	}
+
+	@Test
+	fun cachePutAndRemapPreserveOrderAndSettings() {
+		val cache = FileCache<String>()
+		val read = { key: String, f: Found -> OrgFile.parse(f.path, "* TODO $key\n", OrgSettings.STARTING) }
+		cache.refresh(
+			linkedMapOf(
+				"a" to Found("a", "a.org", Stamp(10, 100)),
+				"b" to Found("b", "b.org", Stamp(10, 100)),
+			),
+			read,
+		)
+		val updatedA = OrgFile.parse("a.org", "* DONE a\n", OrgSettings.STARTING)
+		cache.put("a", "a.org", Stamp(12, 200), updatedA)
+		assertEquals(listOf("a.org", "b.org"), cache.files.map { it.second.path })
+		assertEquals("DONE", cache.files[0].second.entries.single().state)
+
+		val altSettings = OrgSettings.STARTING.copy(deadlineWarningDays = 3)
+		cache.remap { old -> OrgFile(old.path, old.document, altSettings).also { it.entries } }
+		assertEquals(listOf(3, 3), cache.files.map { it.second.settings.deadlineWarningDays })
+		// Stamps stayed intact so refresh with matching stamps does not re-read.
+		assertEquals(
+			emptyList<Pair<String, Found>>(),
+			cache.stale(
+				linkedMapOf(
+					"a" to Found("a", "a.org", Stamp(12, 200)),
+					"b" to Found("b", "b.org", Stamp(10, 100)),
+				),
+			),
+		)
+	}
 }

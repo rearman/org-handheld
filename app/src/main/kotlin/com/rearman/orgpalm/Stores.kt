@@ -15,6 +15,7 @@ import com.rearman.orgpalm.org.OrgSettings
 import com.rearman.orgpalm.org.Position
 import com.rearman.orgpalm.org.TodoSequence
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,14 +25,19 @@ private val Context.store by preferencesDataStore("org-palm")
 // The stored Emacs settings & the picked folders. The settings are seeded w/ OrgSettings.STARTING on
 // the first start; every parse reads them.
 class Stores(private val context: Context) {
-	val settings: Flow<OrgSettings> = context.store.data.map { SettingsCodec.read(it) }
+	val settings: Flow<OrgSettings> = context.store.data
+		.distinctUntilChanged { a, b -> SettingsCodec.same(a, b) }
+		.map { SettingsCodec.read(it) }
 
-	val folders: Flow<List<Folder>> = context.store.data.map { p ->
-		(p[FOLDERS] ?: emptySet())
-			.filter { it.length >= 2 }
-			.map { Folder(it.substring(2), it.startsWith(RECURSIVE)) }
-			.sortedBy { it.uri }
-	}
+	val folders: Flow<List<Folder>> = context.store.data
+		.map { it[FOLDERS] }
+		.distinctUntilChanged()
+		.map { set ->
+			(set ?: emptySet())
+				.filter { it.length >= 2 }
+				.map { Folder(it.substring(2), it.startsWith(RECURSIVE)) }
+				.sortedBy { it.uri }
+		}
 
 	suspend fun seed() {
 		context.store.edit { if (it[SettingsCodec.TODO_KEYWORDS] == null) SettingsCodec.write(it, OrgSettings.STARTING) }
@@ -68,32 +74,36 @@ class Stores(private val context: Context) {
 		}
 	}
 
-	suspend fun saveSettings(settings: OrgSettings) {
-		context.store.edit { SettingsCodec.write(it, settings) }
-	}
-
-	val captureTarget: Flow<CaptureTarget> = context.store.data.map { p ->
-		CaptureTarget(p[CAPTURE_FILE] ?: CaptureTarget().file, p[CAPTURE_HEADING]?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList())
-	}
-
-	suspend fun setCaptureTarget(target: CaptureTarget) {
+	suspend fun saveSettings(settings: OrgSettings, target: CaptureTarget) {
 		context.store.edit {
+			SettingsCodec.write(it, settings)
 			it[CAPTURE_FILE] = target.file
 			it[CAPTURE_HEADING] = target.heading.joinToString("\n")
 		}
 	}
 
+	val captureTarget: Flow<CaptureTarget> = context.store.data
+		.map { it[CAPTURE_FILE] to it[CAPTURE_HEADING] }
+		.distinctUntilChanged()
+		.map { (file, heading) ->
+			CaptureTarget(file ?: CaptureTarget().file, heading?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList())
+		}
+
 	// The saved agenda filters, the starting set until the user saves others.
-	val filters: Flow<List<SavedFilter>> = context.store.data.map { p ->
-		p[FILTERS]?.let { runCatching { FilterCodec.read(it) }.getOrNull() } ?: Filters.STARTING
-	}
+	val filters: Flow<List<SavedFilter>> = context.store.data
+		.map { it[FILTERS] }
+		.distinctUntilChanged()
+		.map { raw -> raw?.let { runCatching { FilterCodec.read(it) }.getOrNull() } ?: Filters.STARTING }
 
 	suspend fun saveFilters(filters: List<SavedFilter>) {
 		context.store.edit { it[FILTERS] = FilterCodec.write(filters) }
 	}
 
 	// The app's light or dark look, the phone's until the user picks one.
-	val theme: Flow<Theme> = context.store.data.map { p -> p[THEME]?.let { runCatching { Theme.valueOf(it) }.getOrNull() } ?: Theme.SYSTEM }
+	val theme: Flow<Theme> = context.store.data
+		.map { it[THEME] }
+		.distinctUntilChanged()
+		.map { raw -> raw?.let { runCatching { Theme.valueOf(it) }.getOrNull() } ?: Theme.SYSTEM }
 
 	suspend fun setTheme(theme: Theme) {
 		context.store.edit { it[THEME] = theme.name }
@@ -140,6 +150,33 @@ object SettingsCodec {
 	private val ENFORCE_TODO = booleanPreferencesKey("enforce_todo_dependencies")
 	private val ENFORCE_CHECKBOX = booleanPreferencesKey("enforce_checkbox_dependencies")
 	private val DEADLINE_WARNING_DAYS = intPreferencesKey("deadline_warning_days")
+
+	private val ALL_KEYS: Array<Preferences.Key<*>> = arrayOf(
+		TODO_KEYWORDS,
+		TAGS_COLUMN,
+		PRIORITY_HIGHEST,
+		PRIORITY_LOWEST,
+		PRIORITY_DEFAULT,
+		TAGS_EXCLUDED,
+		LOG_DONE,
+		LOG_REPEAT,
+		LOG_RESCHEDULE,
+		LOG_REDEADLINE,
+		LOG_INTO_DRAWER,
+		LOG_NOTES_AFTER_DRAWERS,
+		REFILE_POSITION,
+		CAPTURE_POSITION,
+		ENFORCE_TODO,
+		ENFORCE_CHECKBOX,
+		DEADLINE_WARNING_DAYS,
+	)
+
+	fun same(a: Preferences, b: Preferences): Boolean {
+		for (k in ALL_KEYS) {
+			if (a[k] != b[k]) return false
+		}
+		return true
+	}
 
 	fun read(p: Preferences): OrgSettings {
 		val s = OrgSettings.STARTING

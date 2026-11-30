@@ -4,9 +4,11 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 
 // A human-readable label for a picked folder URI, falling back to the raw URI if malformed.
 fun Folder.displayName(): String = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(uri)) }.getOrDefault(uri)
@@ -16,29 +18,46 @@ class Storage(private val resolver: ContentResolver, private val backupDir: File
 	// The .org files of [folder], keyed by document URI.
 	fun orgFiles(folder: Folder): Map<Uri, Found> {
 		val tree = Uri.parse(folder.uri)
-		val found = Walk.orgFiles(DocumentsContract.getTreeDocumentId(tree), folder.recursive) { children(tree, it) }
+		val found = Walk.orgFiles(DocumentsContract.getTreeDocumentId(tree), folder.recursive) { children(tree, it, folder.recursive) }
 		return found.associateBy { DocumentsContract.buildDocumentUriUsingTree(tree, it.id) }
 	}
 
+	// Queries the provider's current size & last-modified stamp for a single document URI.
+	fun stamp(uri: Uri): Stamp = runCatching {
+		resolver.query(uri, STAMP_COLUMNS, null, null, null)?.use { c ->
+			if (c.moveToFirst()) {
+				val sizeCol = c.getColumnIndex(Document.COLUMN_SIZE)
+				val modCol = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+				val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
+				val modified = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else -1L
+				return@runCatching Stamp(size, modified)
+			}
+		}
+		Stamp(-1L, -1L)
+	}.getOrDefault(Stamp(-1L, -1L))
+
 	// The whole text of a document, read as UTF-8; a BOM stays in the text, where OrgDocument finds it.
 	fun read(uri: Uri): String =
-		(resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())).use { it.readBytes().toString(Charsets.UTF_8) }
+		(resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
 	// The whole text of a document written in one stream, the old bytes truncated ("wt"), flushed &
 	// synced to disk as UTF-8 (DESIGN.md section 4 rule 6). When [backupDir] is set, keeps a best-effort
 	// pre-write copy in app-private cache until sync succeeds so a failed write can be recovered.
-	fun write(uri: Uri, text: String) {
+	// Callers that already read the pre-write text pass [backupText] to avoid a redundant SAF read.
+	fun write(uri: Uri, text: String, backupText: String? = null) {
 		val backup = backupDir?.let { File(it, "last-write-backup.org") }
 		if (backup != null) {
 			runCatching {
 				backup.parentFile?.mkdirs()
-				backup.writeText(read(uri), Charsets.UTF_8)
+				backup.writeText(backupText ?: read(uri), Charsets.UTF_8)
 			}
 		}
 		val pfd = resolver.openFileDescriptor(uri, "wt") ?: throw FileNotFoundException(uri.toString())
 		pfd.use {
 			FileOutputStream(it.fileDescriptor).use { out ->
-				out.write(text.toByteArray(Charsets.UTF_8))
+				val writer = OutputStreamWriter(BufferedOutputStream(out), Charsets.UTF_8)
+				writer.write(text)
+				writer.flush()
 				out.flush()
 				runCatching { out.fd.sync() }
 			}
@@ -54,7 +73,7 @@ class Storage(private val resolver: ContentResolver, private val backupDir: File
 		return DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
 	}
 
-	private fun children(tree: Uri, id: String): List<Doc> {
+	private fun children(tree: Uri, id: String, includeDirs: Boolean): List<Doc> {
 		val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
 		val out = ArrayList<Doc>()
 		resolver.query(uri, COLUMNS, null, null, null)?.use { c ->
@@ -65,12 +84,19 @@ class Storage(private val resolver: ContentResolver, private val backupDir: File
 			val modCol = c.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
 			if (idCol < 0) return@use
 			while (c.moveToNext()) {
-				val docId = c.getString(idCol) ?: continue
 				val name = if (nameCol >= 0) c.getString(nameCol) ?: "" else ""
+				if (name.startsWith(".")) continue
 				val mime = if (mimeCol >= 0) c.getString(mimeCol) else null
+				val isDir = mime == Document.MIME_TYPE_DIR
+				if (isDir) {
+					if (!includeDirs) continue
+				} else if (!name.endsWith(".org")) {
+					continue
+				}
+				val docId = c.getString(idCol) ?: continue
 				val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
 				val modified = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else -1L
-				out.add(Doc(docId, name, mime == Document.MIME_TYPE_DIR, Stamp(size, modified)))
+				out.add(Doc(docId, name, isDir, Stamp(size, modified)))
 			}
 		}
 		return out
@@ -81,6 +107,10 @@ class Storage(private val resolver: ContentResolver, private val backupDir: File
 			Document.COLUMN_DOCUMENT_ID,
 			Document.COLUMN_DISPLAY_NAME,
 			Document.COLUMN_MIME_TYPE,
+			Document.COLUMN_SIZE,
+			Document.COLUMN_LAST_MODIFIED,
+		)
+		val STAMP_COLUMNS = arrayOf(
 			Document.COLUMN_SIZE,
 			Document.COLUMN_LAST_MODIFIED,
 		)
