@@ -33,7 +33,12 @@ android {
 			signingConfig = signingConfigs.getByName("debug")
 		}
 		getByName("release") {
-			isMinifyEnabled = false
+			isMinifyEnabled = true
+			isShrinkResources = true
+			proguardFiles(
+				getDefaultProguardFile("proguard-android-optimize.txt"),
+				"proguard-rules.pro",
+			)
 			signingConfig = signingConfigs.getByName("debug")
 		}
 	}
@@ -50,6 +55,10 @@ android {
 
 kotlin {
 	jvmToolchain(17)
+}
+
+composeCompiler {
+	stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
 dependencies {
