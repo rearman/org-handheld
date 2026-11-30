@@ -84,6 +84,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	private val errorFlow = MutableStateFlow<String?>(null)
 	val error: StateFlow<String?> = errorFlow
 
+	// Active edit/capture sheet draft, held here so it survives device rotation.
+	private val sheetDraftFlow = MutableStateFlow<SheetDraft?>(null)
+	val sheetDraft: StateFlow<SheetDraft?> = sheetDraftFlow
+
+	fun openEdit(place: Place) {
+		sheetDraftFlow.value = SheetDraft(isCapture = false, subject = place, target = null)
+	}
+
+	fun openCapture() {
+		sheetDraftFlow.value = SheetDraft(isCapture = true, subject = null, target = findTarget(this))
+	}
+
+	fun closeSheet() {
+		sheetDraftFlow.value = null
+	}
+
 	// Conflated trigger so repeated walk() calls coalesce into at most one follow-up walk.
 	private val walkTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 

@@ -2,6 +2,7 @@ package com.rearman.orgpalm
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -44,17 +45,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,9 +65,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rearman.orgpalm.org.OrgFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.IdentityHashMap
 
 class MainActivity : ComponentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,6 +79,8 @@ class MainActivity : ComponentActivity() {
 		setContent { OrgPalmTheme { App() } }
 	}
 }
+
+private val LocalDarkTheme = staticCompositionLocalOf { false }
 
 @Composable
 private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () -> Unit) {
@@ -85,12 +92,16 @@ private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () 
 		Theme.DARK -> true
 	}
 	val context = LocalContext.current
-	val colors = when {
-		Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-		dark -> darkColorScheme()
-		else -> lightColorScheme()
+	val colors = remember(dark, context) {
+		when {
+			Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+			dark -> darkColorScheme()
+			else -> lightColorScheme()
+		}
 	}
-	MaterialTheme(colorScheme = colors, content = content)
+	CompositionLocalProvider(LocalDarkTheme provides dark) {
+		MaterialTheme(colorScheme = colors, content = content)
+	}
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,12 +114,11 @@ private fun App(model: AppModel = viewModel()) {
 	val filtersState by model.filters.collectAsStateWithLifecycle()
 	val filters = filtersState ?: Filters.STARTING
 	val today by model.today.collectAsStateWithLifecycle()
+	val sheetDraft by model.sheetDraft.collectAsStateWithLifecycle()
 
 	var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Timeline(Level.AGENDA)) }
 	val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Route>() }
 	var focus by rememberSaveable { mutableStateOf(LocalDate.now()) }
-	var editing by remember { mutableStateOf<Place?>(null) }
-	var capturing by remember { mutableStateOf(false) }
 	var reveal by remember { mutableStateOf<Place?>(null) }
 
 	fun navigate(to: Route) {
@@ -184,7 +194,7 @@ private fun App(model: AppModel = viewModel()) {
 			)
 		},
 		floatingActionButton = {
-			if (!settingsShown) FloatingActionButton(onClick = { capturing = true }) { Text("+", style = MaterialTheme.typography.titleLarge) }
+			if (!settingsShown) FloatingActionButton(onClick = { model.openCapture() }) { Text("+", style = MaterialTheme.typography.titleLarge) }
 		},
 	) { padding ->
 		Column(Modifier.padding(padding).fillMaxSize()) {
@@ -192,10 +202,15 @@ private fun App(model: AppModel = viewModel()) {
 			if (settingsShown) {
 				SettingsScreen(model, folders) { pick.launch(null) }
 			} else {
-				val placeOf = { row: AgendaRow ->
-					loaded.firstOrNull { it.file === row.file }?.let { Place(it.uri, it.file, row.entry) }
+				val uriByFile = remember(loaded) {
+					IdentityHashMap<OrgFile, Uri>(loaded.size).apply {
+						for (item in loaded) put(item.file, item.uri)
+					}
 				}
-				val open: (AgendaRow) -> Unit = { row -> placeOf(row)?.let { editing = it } }
+				val placeOf = remember(uriByFile) {
+					{ row: AgendaRow -> uriByFile[row.file]?.let { Place(it, row.file, row.entry) } }
+				}
+				val open: (AgendaRow) -> Unit = { row -> placeOf(row)?.let { model.openEdit(it) } }
 				val show: (AgendaRow) -> Unit = { row ->
 					placeOf(row)?.let {
 						reveal = it
@@ -207,40 +222,52 @@ private fun App(model: AppModel = viewModel()) {
 						if (backStack.isNotEmpty()) popBack() else route = Route.Timeline(Level.AGENDA)
 					}
 					Route.Outline -> OutlineTree(loaded, Modifier.fillMaxSize(), null, bodies = true, reveal = reveal) { item, e ->
-						editing = Place(item.uri, item.file, e)
+						model.openEdit(Place(item.uri, item.file, e))
 					}
 					is Route.Filter -> activeSaved?.let { saved ->
 						key(saved.name) { FilterView(files, saved, today, open, show) }
 					}
 					is Route.Timeline -> Timeline(files, timelineLevel, { navigate(Route.Timeline(it)) }, focus, { focus = it }, today, open, show)
-					Route.Settings -> SettingsScreen(model, folders) { pick.launch(null) }
+					Route.Settings -> Unit
 				}
 			}
 		}
 	}
 
-	editing?.let { EntrySheet(model, it, null) { editing = null } }
-	if (capturing) EntrySheet(model, null, findTarget(model)) { capturing = false }
+	sheetDraft?.let { EntrySheet(model, it) { model.closeSheet() } }
 }
 
 private val DAY = DateTimeFormatter.ofPattern("EEEE")
 private val DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+private val RowShape = RoundedCornerShape(4.dp)
+private val TodoInkDark = Color(0xFFFFC0CB)
+private val TodoInkLight = Color(0xFFFF0000)
+private val DoneInkDark = Color(0xFF98FB98)
+private val DoneInkLight = Color(0xFF228B22)
 
 @Composable
 fun AgendaList(agenda: Agenda, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
 	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
 		for (day in agenda.days) {
 			val dayKey = day.date.toString()
-			item(key = "day:$dayKey") {
+			item(key = "day:$dayKey", contentType = "header") {
 				Header("${DAY.format(day.date)}, ${DATE.format(day.date)}")
 			}
-			items(day.rows.size, key = { idx -> "day:$dayKey:${day.rows[idx].file.path}:${day.rows[idx].entry.anchor.lineIndex}:$idx" }) { idx ->
+			items(
+				day.rows.size,
+				key = { idx -> "day:$dayKey:${day.rows[idx].file.path}:${day.rows[idx].entry.anchor.lineIndex}:$idx" },
+				contentType = { "row" },
+			) { idx ->
 				AgendaLine(day.rows[idx], onOpen, onShow)
 			}
 		}
-		item(key = "todo") { Header("All TODO entries") }
-		items(agenda.todos.size, key = { idx -> "todo:${agenda.todos[idx].file.path}:${agenda.todos[idx].entry.anchor.lineIndex}:$idx" }) { idx ->
+		item(key = "todo", contentType = "header") { Header("All TODO entries") }
+		items(
+			agenda.todos.size,
+			key = { idx -> "todo:${agenda.todos[idx].file.path}:${agenda.todos[idx].entry.anchor.lineIndex}:$idx" },
+			contentType = { "row" },
+		) { idx ->
 			AgendaLine(agenda.todos[idx], onOpen, onShow)
 		}
 	}
@@ -266,35 +293,37 @@ private fun Header(text: String) {
 fun AgendaLine(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
 	val e = row.entry
 	val colors = MaterialTheme.colorScheme
-	val (fill, ink) = if (row.time != null) colors.primaryContainer to colors.onPrimaryContainer else colors.secondaryContainer to colors.onSecondaryContainer
+	val fill = if (row.time != null) colors.primaryContainer else colors.secondaryContainer
+	val ink = if (row.time != null) colors.onPrimaryContainer else colors.onSecondaryContainer
 	// Emacs's default org-todo & org-done faces: Red1 & ForestGreen on a light background, Pink &
 	// PaleGreen on a dark one. The leaders take the org-todo color too.
-	val dark = colors.surface.luminance() < 0.5f
-	val todoInk = if (dark) Color(0xFFFFC0CB) else Color(0xFFFF0000)
-	val doneInk = if (dark) Color(0xFF98FB98) else Color(0xFF228B22)
+	val dark = LocalDarkTheme.current
+	val todoInk = if (dark) TodoInkDark else TodoInkLight
+	val doneInk = if (dark) DoneInkDark else DoneInkLight
+	val timeText = remember(row.time) { row.time?.let { TIME.format(it) } }
+	val tagsText = remember(e.tags) { if (e.tags.isNotEmpty()) e.tags.joinToString(":", ":", ":") else null }
+	val inheritedText = remember(e.inheritedTags) { if (e.inheritedTags.isNotEmpty()) e.inheritedTags.joinToString(":", ":", ":") else null }
 	CompositionLocalProvider(LocalContentColor provides ink) {
 		Column(
 			Modifier
 				.fillMaxWidth()
 				.padding(horizontal = 8.dp, vertical = 2.dp)
-				.clip(RoundedCornerShape(4.dp))
+				.clip(RowShape)
 				.combinedClickable(onLongClick = { onShow(row) }) { onOpen(row) }
 				.background(fill)
 				.padding(horizontal = 8.dp, vertical = 4.dp),
 		) {
 			Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-				row.time?.let { Text(TIME.format(it)) }
+				timeText?.let { Text(it) }
 				for (leader in row.leaders) Text(leader, color = todoInk)
 				e.state?.let { Text(it, fontWeight = FontWeight.Bold, color = if (e.done) doneInk else todoInk) }
-				e.priority?.let { Text("[#$it]", color = MaterialTheme.colorScheme.secondary) }
+				e.priority?.let { Text("[#$it]", color = colors.secondary) }
 				Text(row.title, Modifier.weight(1f))
 			}
 			Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
 				Text(e.category, style = MaterialTheme.typography.labelMedium)
-				if (e.tags.isNotEmpty()) Text(e.tags.joinToString(":", ":", ":"), style = MaterialTheme.typography.labelMedium)
-				if (e.inheritedTags.isNotEmpty()) {
-					Text(e.inheritedTags.joinToString(":", ":", ":"), style = MaterialTheme.typography.labelMedium)
-				}
+				tagsText?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+				inheritedText?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
 			}
 		}
 	}
@@ -303,24 +332,36 @@ fun AgendaLine(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) 
 // A saved filter's blocks, each under its header; a byTag block heads each tag's rows w/ the tag.
 @Composable
 fun FilterView(files: List<OrgFile>, filter: SavedFilter, today: LocalDate, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
-	val blocks = remember(files, filter, today) { filter.blocks.map { Filters.rows(it, files, today) } }
-	val flat = remember(blocks) {
-		val out = ArrayList<FilterItem>()
-		blocks.forEachIndexed { i, b ->
-			out += FilterItem.BlockHeader("block:$i", b.block.header)
-			var last: String? = null
-			b.rows.forEachIndexed { n, (group, row) ->
-				if (b.block.byTag && (n == 0 || group != last)) {
-					out += FilterItem.GroupHeader("block:$i:group:$n", group ?: "(no tag)")
+	val flat by produceState(initialValue = emptyList<FilterItem>(), files, filter, today) {
+		value = withContext(Dispatchers.Default) {
+			val blocks = filter.blocks.map { Filters.rows(it, files, today) }
+			val out = ArrayList<FilterItem>()
+			val seen = HashMap<String, Int>()
+			blocks.forEachIndexed { i, b ->
+				out += FilterItem.BlockHeader("block:$i", b.block.header)
+				seen.clear()
+				var last: String? = null
+				b.rows.forEachIndexed { n, (group, row) ->
+					if (b.block.byTag && (n == 0 || group != last)) {
+						val gBase = "block:$i:group:${group ?: ""}"
+						val gCount = seen[gBase] ?: 0
+						seen[gBase] = gCount + 1
+						val gKey = if (gCount == 0) gBase else "$gBase:$gCount"
+						out += FilterItem.GroupHeader(gKey, group ?: "(no tag)")
+					}
+					last = group
+					val rBase = "block:$i:row:${System.identityHashCode(row.file)}:${row.entry.anchor.lineIndex}"
+					val rCount = seen[rBase] ?: 0
+					seen[rBase] = rCount + 1
+					val rKey = if (rCount == 0) rBase else "$rBase:$rCount"
+					out += FilterItem.RowItem(rKey, row)
 				}
-				last = group
-				out += FilterItem.RowItem("block:$i:row:$n", row)
 			}
+			out
 		}
-		out
 	}
 	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
-		items(flat, key = { it.key }) { item ->
+		items(flat, key = { it.key }, contentType = { it::class }) { item ->
 			when (item) {
 				is FilterItem.BlockHeader -> Header(item.text)
 				is FilterItem.GroupHeader -> Text(item.label, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge)

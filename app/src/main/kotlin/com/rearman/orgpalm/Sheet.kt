@@ -69,7 +69,7 @@ data class Place(val uri: Uri, val file: OrgFile, val heading: Entry?)
 // The form's fields (DESIGN.md section 2, Bottom sheet), seeded from [entry], or blank for a new one.
 // The event fields hold the leading stamp lines (Entry.event); [event] says whether the form shows
 // them.
-private class Form(entry: Entry?) {
+class EntryForm(entry: Entry?) {
 	var title by mutableStateOf(entry?.title ?: "")
 	var state by mutableStateOf(entry?.state)
 	var note by mutableStateOf("")
@@ -126,159 +126,206 @@ private class Form(entry: Entry?) {
 	}
 }
 
+// Active state of the edit/capture bottom sheet, held in AppModel so it survives device rotation.
+class SheetDraft(
+	val isCapture: Boolean,
+	subject: Place?,
+	target: Place?,
+) {
+	var editing by mutableStateOf(subject)
+	var original by mutableStateOf(subject?.heading)
+	var form by mutableStateOf(EntryForm(subject?.heading))
+	var place by mutableStateOf(target)
+	var picking by mutableStateOf(isCapture && target == null)
+	var refiling by mutableStateOf(false)
+	var saving by mutableStateOf(false)
+	var message by mutableStateOf<String?>(if (isCapture && target == null) "The capture target is missing; pick a place." else null)
+	var conflict by mutableStateOf(false)
+}
+
 private val STAMP_DATE = DateTimeFormatter.ofPattern("EEE MMM d, yyyy")
 private val STAMP_TIME = DateTimeFormatter.ofPattern("HH:mm")
+private val REPEAT_UNITS = listOf(
+	RepeatUnit.DAY to "days",
+	RepeatUnit.WEEK to "weeks",
+	RepeatUnit.MONTH to "months",
+	RepeatUnit.YEAR to "years",
+)
+private val REPEAT_UNIT_LABELS = REPEAT_UNITS.map { it.second }
 
-// The one sheet for capture & edit. [subject] is the entry to edit, or null for a new one under
-// [target], the capture target as found (null when its file or heading is missing, which sends the
-// user to the picker).
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+// The one sheet for capture & edit, backed by [draft] in AppModel so edits survive rotation.
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EntrySheet(model: AppModel, subject: Place?, target: Place?, onClose: () -> Unit) {
-	var editing by remember { mutableStateOf(subject) }
-	var original by remember { mutableStateOf(subject?.heading) }
-	var form by remember(subject) { mutableStateOf(Form(subject?.heading)) }
-	var place by remember { mutableStateOf(target) }
-	var picking by remember { mutableStateOf(subject == null && target == null) }
-	var refiling by remember { mutableStateOf(false) }
-	var saving by remember { mutableStateOf(false) }
-	var message by remember { mutableStateOf<String?>(if (subject == null && target == null) "The capture target is missing; pick a place." else null) }
-	var conflict by remember { mutableStateOf(false) }
+fun EntrySheet(model: AppModel, draft: SheetDraft, onClose: () -> Unit) {
 	val scope = rememberCoroutineScope()
-	val keywords = (editing?.file ?: place?.file)?.keywords
-	val priorities = (editing?.file ?: place?.file)?.priorities
+	val keywords = (draft.editing?.file ?: draft.place?.file)?.keywords?.all ?: emptyList()
+	val priorities = (draft.editing?.file ?: draft.place?.file)?.priorities?.values ?: emptyList()
 
 	fun show(result: Saved) {
-		conflict = false
+		draft.conflict = false
 		when (result) {
 			Saved.Done -> onClose()
 			Saved.Conflict -> {
-				conflict = true
-				message = "The heading changed since it was read; thine edit is kept. Retry applies it to the heading as it now stands."
+				draft.conflict = true
+				draft.message = "The heading changed since it was read; thine edit is kept. Retry applies it to the heading as it now stands."
 			}
 			Saved.Locked -> {
-				message = "A date field is locked; the form shows the file as it now stands."
-				val refreshed = editing?.let { fresh(model, it) }
-				editing = refreshed
-				original = refreshed?.heading
-				form = Form(refreshed?.heading)
+				draft.message = "A date field is locked; the form shows the file as it now stands."
+				val refreshed = draft.editing?.let { fresh(model, it) }
+				draft.editing = refreshed
+				draft.original = refreshed?.heading
+				draft.form = EntryForm(refreshed?.heading)
 			}
-			is Saved.Blocked -> message = "Blocked by ${result.reason}"
-			Saved.CopyLeft -> message = "The source changed after the copy; the entry now stands in both files."
-			is Saved.Failed -> message = result.message
+			is Saved.Blocked -> draft.message = "Blocked by ${result.reason}"
+			Saved.CopyLeft -> draft.message = "The source changed after the copy; the entry now stands in both files."
+			is Saved.Failed -> draft.message = result.message
 		}
 	}
 
 	ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState()) {
+		val form = draft.form
 		Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-			OutlinedTextField(form.title, { form.title = it }, Modifier.fillMaxWidth(), label = { Text("Title") })
-			Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-				Choice("State", form.state, keywords?.all ?: emptyList()) { form.state = it }
-				Choice("Priority", form.priority, priorities?.values ?: emptyList()) { form.priority = it }
-			}
-			val asks = remember(editing, form.state) { editing?.let { e -> e.heading?.let { model.asksNote(e.file, it, form.state) } } == true }
-			if (asks) OutlinedTextField(form.note, { form.note = it }, Modifier.fillMaxWidth(), label = { Text("Note") })
-			StampRow("Scheduled", form.scheduled, original?.scheduledLocked == true) { form.scheduled = it }
-			StampRow("Deadline", form.deadline, original?.deadlineLocked == true) { form.deadline = it }
-			Tags(form.tags) { form.tags = it }
-			if (original == null) {
-				Row(verticalAlignment = Alignment.CenterVertically) {
-					Text("Event", Modifier.weight(1f))
-					Switch(form.event, { form.event = it })
-				}
-			}
-			if (form.event) EventFields(form)
-			OutlinedTextField(form.body, { form.body = it }, Modifier.fillMaxWidth(), label = { Text("Body") }, minLines = 3)
-			val at = editing ?: place
+			TitleField(form)
+			StatePriorityNoteSection(model, draft, keywords, priorities)
+			PlanningSection(form, draft.original?.scheduledLocked == true, draft.original?.deadlineLocked == true)
+			TagsSection(form)
+			EventSection(draft.original == null, form)
+			BodyField(form)
+			val at = draft.editing ?: draft.place
+			val atLabel = remember(at) { at?.let { where(it) } ?: "No place" }
 			Row(verticalAlignment = Alignment.CenterVertically) {
-				Text(at?.let { where(it) } ?: "No place", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-				val canRefile = subject != null && editing?.heading != null
+				Text(atLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+				val canRefile = !draft.isCapture && draft.editing?.heading != null
 				TextButton(
-					onClick = { if (subject == null) picking = true else if (canRefile) refiling = true },
-					enabled = !saving && (subject == null || canRefile),
-				) { Text(if (subject == null) "Place" else "Refile") }
+					onClick = { if (draft.isCapture) draft.picking = true else if (canRefile) draft.refiling = true },
+					enabled = !draft.saving && (draft.isCapture || canRefile),
+				) { Text(if (draft.isCapture) "Place" else "Refile") }
 			}
-			message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+			draft.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 			Row(Modifier.padding(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 				Button(
-					enabled = !saving,
+					enabled = !draft.saving,
 					onClick = {
-						val e = editing
-						val p = place
+						val e = draft.editing
+						val p = draft.place
 						when {
 							e?.heading != null -> {
-								saving = true
+								draft.saving = true
 								scope.launch {
 									try {
-										show(model.save(e.uri, Edit.Update(e.heading.anchor, form.changes(original))))
+										show(model.save(e.uri, Edit.Update(e.heading.anchor, form.changes(draft.original))))
 									} finally {
-										saving = false
+										draft.saving = false
 									}
 								}
 							}
 							p != null -> {
-								saving = true
+								draft.saving = true
 								scope.launch {
 									try {
 										show(model.capture(p.uri, p.heading?.anchor, form.captureChanges(LocalDateTime.now())))
 									} finally {
-										saving = false
+										draft.saving = false
 									}
 								}
 							}
-							else -> message = "Pick a place first."
+							else -> draft.message = "Pick a place first."
 						}
 					},
 				) { Text("Save") }
-				if (conflict) {
+				if (draft.conflict) {
 					OutlinedButton(
-						enabled = !saving,
+						enabled = !draft.saving,
 						onClick = {
-							val again = editing?.let { relocate(model, it) }
+							val again = draft.editing?.let { relocate(model, it) }
 							val heading = again?.heading
 							if (again == null || heading == null) {
-								message = "The heading is gone or has a twin; edit it in Emacs."
+								draft.message = "The heading is gone or has a twin; edit it in Emacs."
 							} else {
-								editing = again
-								saving = true
+								draft.editing = again
+								draft.saving = true
 								scope.launch {
 									try {
-										show(model.save(again.uri, Edit.Update(heading.anchor, form.changes(original))))
+										show(model.save(again.uri, Edit.Update(heading.anchor, form.changes(draft.original))))
 									} finally {
-										saving = false
+										draft.saving = false
 									}
 								}
 							}
 						},
 					) { Text("Retry") }
 				}
-				TextButton(onClick = onClose, enabled = !saving) { Text("Cancel") }
+				TextButton(onClick = onClose, enabled = !draft.saving) { Text("Cancel") }
 			}
 		}
 	}
 
-	if (picking) {
-		PlacePicker(model, onCreate = true, onDismiss = { picking = false }) {
-			place = it
-			picking = false
-			message = null
+	if (draft.picking) {
+		PlacePicker(model, onCreate = true, onDismiss = { draft.picking = false }) {
+			draft.place = it
+			draft.picking = false
+			draft.message = null
 		}
 	}
-	if (refiling) {
-		PlacePicker(model, onCreate = false, onDismiss = { refiling = false }) { to ->
-			refiling = false
-			val e = editing ?: return@PlacePicker
+	if (draft.refiling) {
+		PlacePicker(model, onCreate = false, onDismiss = { draft.refiling = false }) { to ->
+			draft.refiling = false
+			val e = draft.editing ?: return@PlacePicker
 			val heading = e.heading ?: return@PlacePicker
-			saving = true
+			draft.saving = true
 			scope.launch {
 				try {
 					show(model.refile(e.uri, heading.anchor, to.uri, to.heading?.anchor))
 				} finally {
-					saving = false
+					draft.saving = false
 				}
 			}
 		}
 	}
+}
+
+@Composable
+private fun TitleField(form: EntryForm) {
+	OutlinedTextField(form.title, { form.title = it }, Modifier.fillMaxWidth(), label = { Text("Title") })
+}
+
+@Composable
+private fun StatePriorityNoteSection(model: AppModel, draft: SheetDraft, keywords: List<String>, priorities: List<String>) {
+	val form = draft.form
+	val editing = draft.editing
+	Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+		Choice("State", form.state, keywords) { form.state = it }
+		Choice("Priority", form.priority, priorities) { form.priority = it }
+	}
+	val asks = remember(editing, form.state) { editing?.let { e -> e.heading?.let { model.asksNote(e.file, it, form.state) } } == true }
+	if (asks) OutlinedTextField(form.note, { form.note = it }, Modifier.fillMaxWidth(), label = { Text("Note") })
+}
+
+@Composable
+private fun PlanningSection(form: EntryForm, scheduledLocked: Boolean, deadlineLocked: Boolean) {
+	StampRow("Scheduled", form.scheduled, scheduledLocked) { form.scheduled = it }
+	StampRow("Deadline", form.deadline, deadlineLocked) { form.deadline = it }
+}
+
+@Composable
+private fun TagsSection(form: EntryForm) {
+	Tags(form.tags) { form.tags = it }
+}
+
+@Composable
+private fun EventSection(isNew: Boolean, form: EntryForm) {
+	if (isNew) {
+		Row(verticalAlignment = Alignment.CenterVertically) {
+			Text("Event", Modifier.weight(1f))
+			Switch(form.event, { form.event = it })
+		}
+	}
+	if (form.event) EventFields(form)
+}
+
+@Composable
+private fun BodyField(form: EntryForm) {
+	OutlinedTextField(form.body, { form.body = it }, Modifier.fillMaxWidth(), label = { Text("Body") }, minLines = 3)
 }
 
 // The file & outline path of a place.
@@ -405,7 +452,7 @@ private fun Tags(tags: List<String>, onChange: (List<String>) -> Unit) {
 // The event fields: date, time span, repeat, weekday set (for a weekly repeat), & alarm.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EventFields(form: Form) {
+private fun EventFields(form: EntryForm) {
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 		Text("Date", Modifier.width(80.dp))
 		DateButton(form.date) { form.date = it }
@@ -434,9 +481,8 @@ private fun EventFields(form: Form) {
 			singleLine = true,
 			keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
 		)
-		val units = listOf(RepeatUnit.DAY to "days", RepeatUnit.WEEK to "weeks", RepeatUnit.MONTH to "months", RepeatUnit.YEAR to "years")
-		Choice("Every", units.firstOrNull { it.first == r?.unit }?.second, units.map { it.second }) { picked ->
-			val unit = units.firstOrNull { it.second == picked }?.first
+		Choice("Every", REPEAT_UNITS.firstOrNull { it.first == r?.unit }?.second, REPEAT_UNIT_LABELS) { picked ->
+			val unit = REPEAT_UNITS.firstOrNull { it.second == picked }?.first
 			form.repeater = if (unit == null) null else Repeater(r?.mark ?: "+", r?.value ?: 1, unit)
 		}
 	}
