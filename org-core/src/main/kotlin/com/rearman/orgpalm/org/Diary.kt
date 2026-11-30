@@ -2,6 +2,8 @@ package com.rearman.orgpalm.org
 
 import java.time.DateTimeException
 import java.time.LocalDate
+import java.time.Year
+import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 
 // A diary sexp, of a timestamp (<%%(...)>) or of a line that starts w/ one (%%(...) text), in one of
@@ -87,6 +89,22 @@ sealed class DiarySexp {
 			return count(date) > 0 && date.monthValue == (if (leapDay) 3 else mm) && date.dayOfMonth == (if (leapDay) 1 else dd)
 		}
 
+		override fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
+			if (to.isBefore(from) || mm !in 1..12 || dd !in 1..31) return emptyList()
+			if (yy != null && to.year <= yy) return emptyList()
+			val startYear = if (yy != null && yy >= from.year) yy + 1 else from.year
+			val out = ArrayList<LocalDate>()
+			for (y in startYear..to.year) {
+				val leapDay = mm == 2 && dd == 29 && !Year.isLeap(y.toLong())
+				val m = if (leapDay) 3 else mm
+				val d = if (leapDay) 1 else dd
+				if (d > YearMonth.of(y, m).lengthOfMonth()) continue
+				val date = LocalDate.of(y, m, d)
+				if (!date.isBefore(from) && !date.isAfter(to)) out.add(date)
+			}
+			return out
+		}
+
 		override fun withEntry(text: String): DiarySexp = copy(entry = text)
 	}
 
@@ -122,6 +140,23 @@ sealed class DiarySexp {
 	) : DiarySexp() {
 		override fun matches(date: LocalDate): Boolean = weekdayOf(date) == dayName && floats(month, dayName, n, day, date)
 
+		override fun dates(from: LocalDate, to: LocalDate): List<LocalDate> {
+			if (to.isBefore(from)) return emptyList()
+			val reach = kotlin.math.abs(n).toLong() / 4L + 2L
+			var m = from.withDayOfMonth(1).minusMonths(reach)
+			val endMonth = to.withDayOfMonth(1).plusMonths(reach)
+			val out = ArrayList<LocalDate>()
+			while (!m.isAfter(endMonth)) {
+				if (accepts(month, m.monthValue) == true) {
+					val baseDay = day ?: if (n > 0) 1 else m.lengthOfMonth()
+					val d = nthNamed(n, dayName, m.plusDays(baseDay - 1L))
+					if (!d.isBefore(from) && !d.isAfter(to)) out.add(d)
+				}
+				m = m.plusMonths(1)
+			}
+			return out
+		}
+
 		override fun withEntry(text: String): DiarySexp = copy(entry = text)
 	}
 
@@ -129,28 +164,30 @@ sealed class DiarySexp {
 		// The text of a sexp timestamp: group 1 is the sexp w/o its outer parentheses.
 		internal val STAMP = Regex("""<%%\(([^>\n]*)\)>""")
 
-		// A diary sexp line, as org-agenda-get-sexps finds it: "%%(" at the start of the line, after an
-		// optional "&".
-		private val LINE = Regex("""&?%%\(.*""", RegexOption.DOT_MATCHES_ALL)
-
 		// Bound diary-float's n and base day so malformed sexps cannot overflow or stall.
 		private const val MAX_FLOAT_N = 53
 
 		// The sexp of a diary sexp line w/o its outer parentheses, up to the parenthesis that closes it,
 		// & the diary text after it w/o its outer blanks, or null for any other line or a sexp left open.
 		fun lineSexp(line: String): Pair<String, String>? {
-			if (!LINE.matches(line)) return null
-			val open = line.indexOf('(')
+			val open = when {
+				line.startsWith("%%(") -> 2
+				line.startsWith("&%%(") -> 3
+				else -> return null
+			}
 			var depth = 0
 			var quoted = false
-			for (i in open until line.length) {
+			var i = open
+			while (i < line.length) {
 				val c = line[i]
 				when {
+					quoted && c == '\\' -> { i += 2; continue }
 					c == '"' -> quoted = !quoted
 					quoted -> {}
 					c == '(' -> depth++
 					c == ')' -> if (--depth == 0) return line.substring(open + 1, i) to line.substring(i + 1).trim(' ', '\t')
 				}
+				i++
 			}
 			return null
 		}

@@ -188,7 +188,7 @@ Goal: eliminate jank on Month/Week swipes and typing, fix rotation state loss, a
 Each is marked in a code comment, w/ its upgrade path.
 
 * Agenda: an active stamp inside inline verbatim or code (`=...=`, `~...~`) still counts.
-* Diary sexps are read inside `<%%(...)>` & on a line that starts w/ `%%(`; only six forms are read (`diary-anniversary`, `diary-block`, `diary-cyclic`, `diary-date`, `diary-float`, `org-anniversary`). `diary-block` & `diary-cyclic` use closed-form date generation; `diary-date` tests one day at a time (`diary-anniversary` & `diary-float` gain closed-form/month-level generation in Phase 2). A sexp line's text shows whole where Org splits it at `; `, & a blank one shows the heading.
+* Diary sexps are read inside `<%%(...)>` & on a line that starts w/ `%%(`; only six forms are read (`diary-anniversary`, `diary-block`, `diary-cyclic`, `diary-date`, `diary-float`, `org-anniversary`). `diary-block`, `diary-cyclic`, `diary-anniversary`, & `diary-float` use closed-form/month-level date generation; `diary-date` tests one day at a time. A sexp line's text shows whole where Org splits it at `; `, & a blank one shows the heading.
 * The `LOG_INTO_DRAWER` & `LOGGING` properties are not read; the settings & `#+STARTUP:` govern logging.
 * A checkbox inside a block still blocks a done state; a `#+KEY:` line inside a block still counts as a setting.
 * A `:CATEGORY:` in a drawer above the first heading, or set by `#+PROPERTY:`, is not read.
