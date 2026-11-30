@@ -1,15 +1,22 @@
 package com.rearman.orgpalm
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -20,14 +27,20 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
@@ -39,10 +52,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.net.Uri
 import com.rearman.orgpalm.org.Edit
 import com.rearman.orgpalm.org.Entry
 import com.rearman.orgpalm.org.FieldChange
@@ -184,25 +198,47 @@ fun EntrySheet(model: AppModel, draft: SheetDraft, onClose: () -> Unit) {
 
 	ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState()) {
 		val form = draft.form
-		Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-			TitleField(form)
-			StatePriorityNoteSection(model, draft, keywords, priorities)
-			PlanningSection(form, draft.original?.scheduledLocked == true, draft.original?.deadlineLocked == true)
-			TagsSection(form)
-			EventSection(draft.original == null, form)
-			BodyField(form)
-			val at = draft.editing ?: draft.place
-			val atLabel = remember(at) { at?.let { where(it) } ?: "No place" }
-			Row(verticalAlignment = Alignment.CenterVertically) {
-				Text(atLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-				val canRefile = !draft.isCapture && draft.editing?.heading != null
-				TextButton(
-					onClick = { if (draft.isCapture) draft.picking = true else if (canRefile) draft.refiling = true },
-					enabled = !draft.saving && (draft.isCapture || canRefile),
-				) { Text(if (draft.isCapture) "Place" else "Refile") }
+		Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+			Column(
+				Modifier
+					.weight(1f, fill = false)
+					.fillMaxWidth()
+					.padding(horizontal = 16.dp)
+					.verticalScroll(rememberScrollState()),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				TitleField(form)
+				StatePriorityNoteSection(model, draft, keywords, priorities)
+				PlanningSection(form, draft.original?.scheduledLocked == true, draft.original?.deadlineLocked == true)
+				TagsSection(form)
+				EventSection(draft.original == null, form)
+				BodyField(form)
+				val at = draft.editing ?: draft.place
+				val atLabel = remember(at) { at?.let { where(it) } ?: "No place" }
+				Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+					Text(atLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+					val canRefile = !draft.isCapture && draft.editing?.heading != null
+					TextButton(
+						onClick = { if (draft.isCapture) draft.picking = true else if (canRefile) draft.refiling = true },
+						enabled = !draft.saving && (draft.isCapture || canRefile),
+					) { Text(if (draft.isCapture) "Place" else "Refile") }
+				}
 			}
-			draft.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-			Row(Modifier.padding(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+			draft.message?.let {
+				Surface(
+					color = MaterialTheme.colorScheme.errorContainer,
+					contentColor = MaterialTheme.colorScheme.onErrorContainer,
+					shape = MaterialTheme.shapes.small,
+					modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+				) {
+					Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+				}
+			}
+			HorizontalDivider()
+			Row(
+				Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
 				Button(
 					enabled = !draft.saving,
 					onClick = {
@@ -315,9 +351,15 @@ private fun TagsSection(form: EntryForm) {
 @Composable
 private fun EventSection(isNew: Boolean, form: EntryForm) {
 	if (isNew) {
-		Row(verticalAlignment = Alignment.CenterVertically) {
-			Text("Event", Modifier.weight(1f))
-			Switch(form.event, { form.event = it })
+		Row(
+			Modifier
+				.fillMaxWidth()
+				.heightIn(min = 48.dp)
+				.toggleable(value = form.event, role = Role.Switch, onValueChange = { form.event = it }),
+			verticalAlignment = Alignment.CenterVertically,
+		) {
+			Text("Event", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+			Switch(checked = form.event, onCheckedChange = null)
 		}
 	}
 	if (form.event) EventFields(form)
@@ -355,12 +397,18 @@ private fun relocate(model: AppModel, place: Place): Place? {
 
 // A value picked from [options], or none.
 @Composable
-fun Choice(label: String, value: String?, options: List<String>, onPick: (String?) -> Unit) {
+fun Choice(label: String, value: String?, options: List<String>, allowNone: Boolean = true, onPick: (String?) -> Unit) {
 	var open by remember { mutableStateOf(false) }
-	Column {
-		OutlinedButton(onClick = { open = true }) { Text(if (label.isEmpty()) value ?: "none" else "$label: ${value ?: "none"}") }
+	Box {
+		OutlinedButton(onClick = { open = true }) {
+			Text(if (label.isEmpty()) value ?: "none" else "$label: ${value ?: "none"}")
+			Spacer(Modifier.width(4.dp))
+			Icon(painterResource(R.drawable.ic_expand_more), contentDescription = null, modifier = Modifier.size(18.dp))
+		}
 		DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-			DropdownMenuItem(text = { Text("none") }, onClick = { onPick(null); open = false })
+			if (allowNone) {
+				DropdownMenuItem(text = { Text("none") }, onClick = { onPick(null); open = false })
+			}
 			for (o in options) DropdownMenuItem(text = { Text(o) }, onClick = { onPick(o); open = false })
 		}
 	}
@@ -371,11 +419,11 @@ fun Choice(label: String, value: String?, options: List<String>, onPick: (String
 @Composable
 private fun StampRow(label: String, value: Timestamp?, locked: Boolean, onChange: (Timestamp?) -> Unit) {
 	if (locked) {
-		Text("$label: locked; edit it in Emacs", style = MaterialTheme.typography.bodySmall)
+		Text("$label: locked; edit it in Emacs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 		return
 	}
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-		Text(label, Modifier.width(80.dp))
+		Text(label, Modifier.width(80.dp), style = MaterialTheme.typography.bodyMedium)
 		DateButton(value?.date) { d -> onChange(value?.copy(date = d) ?: Timestamp(d)) }
 		if (value != null) {
 			TimeButton(value.start) { t -> onChange(value.copy(start = t, end = value.end.takeIf { t != null })) }
@@ -412,8 +460,9 @@ private fun TimeButton(value: LocalTime?, onPick: (LocalTime?) -> Unit) {
 	OutlinedButton(onClick = { open = true }) { Text(value?.let { STAMP_TIME.format(it) } ?: "no time") }
 	if (open) {
 		val state = rememberTimePickerState(value?.hour ?: 9, value?.minute ?: 0, is24Hour = true)
-		AlertDialog(
+		TimePickerDialog(
 			onDismissRequest = { open = false },
+			title = { Text("Select time") },
 			confirmButton = {
 				TextButton(onClick = {
 					onPick(LocalTime.of(state.hour, state.minute))
@@ -426,20 +475,34 @@ private fun TimeButton(value: LocalTime?, onPick: (LocalTime?) -> Unit) {
 					open = false
 				}) { Text("No time") }
 			},
-			text = { TimePicker(state) },
-		)
+		) { TimePicker(state) }
 	}
 }
 
-// The tags as chips, each removed by a tap, & a field that adds one.
+// The tags as InputChips, each removed by a tap, & a field that adds one.
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Tags(tags: List<String>, onChange: (List<String>) -> Unit) {
 	var draft by remember { mutableStateOf("") }
-	FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.Center) {
-		for (t in tags) FilterChip(selected = true, onClick = { onChange(tags - t) }, label = { Text("$t  x") })
+	if (tags.isNotEmpty()) {
+		FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
+			for (t in tags) {
+				InputChip(
+					selected = true,
+					onClick = { onChange(tags - t) },
+					label = { Text(t) },
+					trailingIcon = {
+						Icon(
+							painterResource(R.drawable.ic_close),
+							contentDescription = "Remove $t",
+							modifier = Modifier.size(InputChipDefaults.IconSize),
+						)
+					},
+				)
+			}
+		}
 	}
-	Row(verticalAlignment = Alignment.CenterVertically) {
+	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 		OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), label = { Text("Tag") }, singleLine = true)
 		TextButton(onClick = {
 			val t = draft.trim()
@@ -454,22 +517,22 @@ private fun Tags(tags: List<String>, onChange: (List<String>) -> Unit) {
 @Composable
 private fun EventFields(form: EntryForm) {
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-		Text("Date", Modifier.width(80.dp))
+		Text("Date", Modifier.width(80.dp), style = MaterialTheme.typography.bodyMedium)
 		DateButton(form.date) { form.date = it }
 	}
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-		Text("Time", Modifier.width(80.dp))
+		Text("Time", Modifier.width(80.dp), style = MaterialTheme.typography.bodyMedium)
 		TimeButton(form.start) {
 			form.start = it
 			if (it == null) form.end = null
 		}
 		if (form.start != null) {
-			Text("to")
+			Text("to", style = MaterialTheme.typography.bodyMedium)
 			TimeButton(form.end) { form.end = it }
 		}
 	}
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-		Text("Repeat", Modifier.width(80.dp))
+		Text("Repeat", Modifier.width(80.dp), style = MaterialTheme.typography.bodyMedium)
 		val r = form.repeater
 		OutlinedTextField(
 			r?.value?.toString() ?: "",
@@ -528,7 +591,16 @@ fun PlacePicker(model: AppModel, onCreate: Boolean, onDismiss: () -> Unit, onPic
 		title = { Text("Pick a place") },
 		text = {
 			Column {
-				createError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+				createError?.let {
+					Surface(
+						color = MaterialTheme.colorScheme.errorContainer,
+						contentColor = MaterialTheme.colorScheme.onErrorContainer,
+						shape = MaterialTheme.shapes.small,
+						modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+					) {
+						Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
+					}
+				}
 				val fileName = target?.file
 				if (onCreate && fileName != null && '/' !in fileName && loaded.none { it.file.path == fileName }) {
 					for (folder in folders.orEmpty()) {
@@ -568,4 +640,3 @@ fun findTarget(model: AppModel): Place? {
 
 // The outline path & title of a place's heading, as CaptureTarget stores it; none for the top level.
 fun Place.headingPath(): List<String> = heading?.let { it.outlinePath + it.title } ?: emptyList()
-

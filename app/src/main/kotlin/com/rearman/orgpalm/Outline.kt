@@ -1,15 +1,19 @@
 package com.rearman.orgpalm
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -22,6 +26,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rearman.orgpalm.org.Entry
@@ -48,8 +53,8 @@ private sealed class Line(val key: String) {
 // to its top-level headings, as Org's overview shows them, & each heading opens to its body, when
 // [bodies] is set, & its children, one level a time: a close closes all below it. A tap on a file's
 // name calls [onFile] (the top level of the file, for the picker), & on a heading [onHeading]; the
-// [+] & [-] marks open & close. [reveal] opens the tree to its heading, & that heading itself, &
-// centers it. The open marks & the line at the center outlive a rotation.
+// expand/collapse icon buttons open & close. [reveal] opens the tree to its heading, & that heading
+// itself, & centers it. The open marks & the line at the center outlive a rotation.
 @Composable
 fun OutlineTree(
 	loaded: List<Loaded>,
@@ -97,29 +102,66 @@ fun OutlineTree(
 		val idx = snapshotFlow { lines.indexOfFirst { it.key == key } }.first { it >= 0 }
 		state.scrollToItem(idx)
 	}
-	LazyColumn(modifier, state) {
+	LazyColumn(
+		modifier = modifier,
+		state = state,
+		contentPadding = if (bodies) PaddingValues(bottom = 88.dp) else PaddingValues(0.dp),
+	) {
 		items(lines, key = { it.key }, contentType = { it::class }) { line ->
 			when (line) {
-				is Line.FileName -> Row(verticalAlignment = Alignment.CenterVertically) {
+				is Line.FileName -> Row(
+					Modifier.fillMaxWidth().heightIn(min = 48.dp).animateItem(),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
 					val fileKey = line.fileKey
-					Toggle(line.isOpen) { if (line.isOpen) closeFile(open, fileKey) else open[fileKey] = true }
+					ExpandToggle(line.isOpen) { if (line.isOpen) closeFile(open, fileKey) else open[fileKey] = true }
 					Text(
 						line.item.file.path,
-						Modifier.weight(1f).let { m -> onFile?.let { f -> m.clickable { f(line.item) } } ?: m.clickable { if (line.isOpen) closeFile(open, fileKey) else open[fileKey] = true } }.padding(8.dp),
+						Modifier
+							.weight(1f)
+							.heightIn(min = 48.dp)
+							.let { m ->
+								onFile?.let { f -> m.clickable(onClickLabel = "Pick file") { f(line.item) } }
+									?: m.clickable(onClickLabel = if (line.isOpen) "Collapse file" else "Expand file") {
+										if (line.isOpen) closeFile(open, fileKey) else open[fileKey] = true
+									}
+							}
+							.padding(horizontal = 8.dp, vertical = 12.dp),
 						style = MaterialTheme.typography.titleSmall,
 					)
 				}
-				is Line.Heading -> Row(Modifier.fillMaxWidth().padding(start = (16 * minOf(line.entry.level, 6)).dp), verticalAlignment = Alignment.CenterVertically) {
-					if (line.toggles) Toggle(line.isOpen) { if (line.isOpen) closeHeading(open, line.fileKey, line.item.file.entries, line.index) else open[line.headingKey] = true } else Text("", Modifier.width(48.dp))
+				is Line.Heading -> Row(
+					Modifier
+						.fillMaxWidth()
+						.heightIn(min = 48.dp)
+						.padding(start = (16 * minOf(line.entry.level, 6)).dp)
+						.animateItem(),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					if (line.toggles) {
+						ExpandToggle(line.isOpen) {
+							if (line.isOpen) closeHeading(open, line.fileKey, line.item.file.entries, line.index) else open[line.headingKey] = true
+						}
+					} else {
+						Spacer(Modifier.width(48.dp))
+					}
 					Text(
 						line.displayTitle,
-						Modifier.weight(1f).clickable { onHeading(line.item, line.entry) }.padding(8.dp),
+						Modifier
+							.weight(1f)
+							.heightIn(min = 48.dp)
+							.clickable(onClickLabel = "Open heading") { onHeading(line.item, line.entry) }
+							.padding(horizontal = 8.dp, vertical = 12.dp),
+						style = MaterialTheme.typography.bodyMedium,
 						fontWeight = if (line.entry.level == 1) FontWeight.Medium else FontWeight.Normal,
 					)
 				}
 				is Line.Body -> Text(
 					line.trimmedBody,
-					Modifier.fillMaxWidth().padding(start = (16 * minOf(line.entry.level, 6) + 56).dp, end = 8.dp, bottom = 8.dp),
+					Modifier
+						.fillMaxWidth()
+						.padding(start = (16 * minOf(line.entry.level, 6) + 56).dp, end = 12.dp, bottom = 8.dp)
+						.animateItem(),
 					style = MaterialTheme.typography.bodySmall,
 					color = MaterialTheme.colorScheme.onSurfaceVariant,
 				)
@@ -167,6 +209,11 @@ private fun pathTo(place: Place): Map<String, Boolean> {
 }
 
 @Composable
-private fun Toggle(isOpen: Boolean, onClick: () -> Unit) {
-	TextButton(onClick = onClick, Modifier.width(48.dp)) { Text(if (isOpen) "[-]" else "[+]") }
+private fun ExpandToggle(isOpen: Boolean, onClick: () -> Unit) {
+	IconButton(onClick = onClick) {
+		Icon(
+			painterResource(if (isOpen) R.drawable.ic_expand_more else R.drawable.ic_chevron_right),
+			contentDescription = if (isOpen) "Collapse" else "Expand",
+		)
+	}
 }

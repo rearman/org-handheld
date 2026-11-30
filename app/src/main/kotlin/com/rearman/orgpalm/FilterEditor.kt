@@ -1,24 +1,39 @@
 package com.rearman.orgpalm
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -153,58 +170,90 @@ fun FilterEditor(model: AppModel, onDone: () -> Unit) {
 	var opened by rememberSaveable { mutableStateOf<Int?>(null) }
 	var error by remember { mutableStateOf<String?>(null) }
 	val fi = opened?.takeIf { it in drafts.indices }
-	if (fi == null) {
-		val builtInNames = remember { Filters.BUILT_IN.map { it.name }.toSet() }
-		FilterList(
-			drafts,
-			error = error,
-			onOpen = { error = null; opened = it },
-			onAdd = { error = null; drafts.add(FilterDraft("", listOf(BlockDraft()))); opened = drafts.lastIndex },
-			onSave = {
-				val trimmed = drafts.map { it.copy(name = it.name.trim()) }
-				val blank = trimmed.any { it.name.isEmpty() }
-				val clash = trimmed.firstOrNull { it.name in builtInNames }?.name
-				val duplicate = run {
-					val seen = HashSet<String>(trimmed.size)
-					trimmed.firstOrNull { !seen.add(it.name) }?.name
-				}
-				when {
-					blank -> error = "Every filter needs a name (or delete the unnamed filter)."
-					clash != null -> error = "\"$clash\" is a built-in filter name; pick another."
-					duplicate != null -> error = "Duplicate filter name \"$duplicate\"; pick unique names."
-					else -> {
-						model.saveFilters(trimmed.map { d -> SavedFilter(d.name, d.blocks.map { it.block() }) })
-						onDone()
-					}
-				}
-			},
-			onCancel = onDone,
-		)
-	} else {
+	if (fi != null) {
 		BackHandler { opened = null }
-		FilterPage(drafts[fi], { drafts[fi] = it }, onBack = { opened = null }, onDelete = { drafts.removeAt(fi); opened = null })
+	}
+	AnimatedContent(
+		targetState = fi,
+		transitionSpec = { fadeIn() togetherWith fadeOut() },
+		label = "filterEditor",
+	) { targetFi ->
+		if (targetFi == null || targetFi !in drafts.indices) {
+			val builtInNames = remember { Filters.BUILT_IN.map { it.name }.toSet() }
+			FilterList(
+				drafts,
+				error = error,
+				onOpen = { error = null; opened = it },
+				onAdd = { error = null; drafts.add(FilterDraft("", listOf(BlockDraft()))); opened = drafts.lastIndex },
+				onSave = {
+					val trimmed = drafts.map { it.copy(name = it.name.trim()) }
+					val blank = trimmed.any { it.name.isEmpty() }
+					val clash = trimmed.firstOrNull { it.name in builtInNames }?.name
+					val duplicate = run {
+						val seen = HashSet<String>(trimmed.size)
+						trimmed.firstOrNull { !seen.add(it.name) }?.name
+					}
+					when {
+						blank -> error = "Every filter needs a name (or delete the unnamed filter)."
+						clash != null -> error = "\"$clash\" is a built-in filter name; pick another."
+						duplicate != null -> error = "Duplicate filter name \"$duplicate\"; pick unique names."
+						else -> {
+							model.saveFilters(trimmed.map { d -> SavedFilter(d.name, d.blocks.map { it.block() }) })
+							onDone()
+						}
+					}
+				},
+				onCancel = onDone,
+			)
+		} else {
+			FilterPage(
+				drafts[targetFi],
+				{ drafts[targetFi] = it },
+				onBack = { opened = null },
+				onDelete = { drafts.removeAt(targetFi); opened = null },
+			)
+		}
 	}
 }
 
 // The filters by name, each w/ the headers of its blocks beneath.
 @Composable
 private fun FilterList(drafts: List<FilterDraft>, error: String?, onOpen: (Int) -> Unit, onAdd: () -> Unit, onSave: () -> Unit, onCancel: () -> Unit) {
-	Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-		Column {
-			drafts.forEachIndexed { fi, f ->
-				ListItem(
-					headlineContent = { Text(f.name.ifBlank { "(no name)" }) },
-					supportingContent = { Text(f.blocks.joinToString(", ") { it.header.ifBlank { "(no header)" } }) },
-					modifier = Modifier.clickable { onOpen(fi) },
-				)
-				HorizontalDivider()
+	Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+		Column(
+			Modifier
+				.widthIn(max = 600.dp)
+				.fillMaxWidth()
+				.verticalScroll(rememberScrollState())
+				.imePadding()
+				.padding(16.dp),
+			verticalArrangement = Arrangement.spacedBy(8.dp),
+		) {
+			Column {
+				drafts.forEachIndexed { fi, f ->
+					ListItem(
+						headlineContent = { Text(f.name.ifBlank { "(no name)" }) },
+						supportingContent = { Text(f.blocks.joinToString(", ") { it.header.ifBlank { "(no header)" } }) },
+						modifier = Modifier.clickable(onClickLabel = "Edit filter") { onOpen(fi) },
+					)
+					HorizontalDivider()
+				}
 			}
-		}
-		error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-		OutlinedButton(onClick = onAdd) { Text("Add filter") }
-		Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-			Button(onClick = onSave) { Text("Save filters") }
-			TextButton(onClick = onCancel) { Text("Cancel") }
+			error?.let {
+				Surface(
+					color = MaterialTheme.colorScheme.errorContainer,
+					contentColor = MaterialTheme.colorScheme.onErrorContainer,
+					shape = MaterialTheme.shapes.small,
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+				}
+			}
+			OutlinedButton(onClick = onAdd) { Text("Add filter") }
+			Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+				Button(onClick = onSave) { Text("Save filters") }
+				TextButton(onClick = onCancel) { Text("Cancel") }
+			}
 		}
 	}
 }
@@ -214,6 +263,7 @@ private fun FilterList(drafts: List<FilterDraft>, error: String?, onOpen: (Int) 
 private fun FilterPage(f: FilterDraft, onChange: (FilterDraft) -> Unit, onBack: () -> Unit, onDelete: () -> Unit) {
 	val currentF by rememberUpdatedState(f)
 	val currentOnChange by rememberUpdatedState(onChange)
+	var confirmDelete by remember { mutableStateOf(false) }
 	val updateBlock = remember {
 		{ bi: Int, nb: BlockDraft ->
 			val cur = currentF
@@ -226,19 +276,50 @@ private fun FilterPage(f: FilterDraft, onChange: (FilterDraft) -> Unit, onBack: 
 			currentOnChange(cur.copy(blocks = cur.blocks.filterIndexed { i, _ -> i != bi }))
 		}
 	}
-	Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-		Row(verticalAlignment = Alignment.CenterVertically) {
-			TextButton(onClick = onBack) { Text("Back") }
-			Spacer(Modifier.weight(1f))
-			TextButton(onClick = onDelete) { Text("Delete filter") }
-		}
-		OutlinedTextField(f.name, { onChange(f.copy(name = it)) }, Modifier.fillMaxWidth(), label = { Text("Filter name") }, singleLine = true)
-		f.blocks.forEachIndexed { bi, b ->
-			key(bi) {
-				BlockCard(bi, b, updateBlock, removeBlock)
+	Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+		Column(
+			Modifier
+				.widthIn(max = 600.dp)
+				.fillMaxWidth()
+				.verticalScroll(rememberScrollState())
+				.imePadding()
+				.padding(16.dp),
+			verticalArrangement = Arrangement.spacedBy(8.dp),
+		) {
+			Row(verticalAlignment = Alignment.CenterVertically) {
+				TextButton(onClick = onBack) {
+					Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = null, modifier = Modifier.size(18.dp))
+					Spacer(Modifier.width(4.dp))
+					Text("All filters")
+				}
+				Spacer(Modifier.weight(1f))
+				TextButton(
+					onClick = { confirmDelete = true },
+					colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+				) { Text("Delete filter") }
 			}
+			OutlinedTextField(f.name, { onChange(f.copy(name = it)) }, Modifier.fillMaxWidth(), label = { Text("Filter name") }, singleLine = true)
+			f.blocks.forEachIndexed { bi, b ->
+				key(bi) {
+					BlockCard(bi, b, updateBlock, removeBlock)
+				}
+			}
+			OutlinedButton(onClick = { onChange(f.copy(blocks = f.blocks + BlockDraft())) }) { Text("Add block") }
 		}
-		OutlinedButton(onClick = { onChange(f.copy(blocks = f.blocks + BlockDraft())) }) { Text("Add block") }
+	}
+	if (confirmDelete) {
+		AlertDialog(
+			onDismissRequest = { confirmDelete = false },
+			title = { Text("Delete filter?") },
+			text = { Text("Delete \"${f.name.ifBlank { "(no name)" }}\"?") },
+			confirmButton = {
+				TextButton(
+					onClick = { confirmDelete = false; onDelete() },
+					colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+				) { Text("Delete") }
+			},
+			dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+		)
 	}
 }
 
@@ -250,10 +331,13 @@ private fun BlockCard(
 	onRemove: (Int) -> Unit,
 ) {
 	OutlinedCard(Modifier.fillMaxWidth()) {
-		Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+		Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 			Row(verticalAlignment = Alignment.CenterVertically) {
 				Text("Block ${index + 1}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-				TextButton(onClick = { onRemove(index) }) { Text("Remove") }
+				TextButton(
+					onClick = { onRemove(index) },
+					colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+				) { Text("Remove") }
 			}
 			OutlinedTextField(block.header, { onUpdate(index, block.copy(header = it)) }, Modifier.fillMaxWidth(), label = { Text("Block header") }, singleLine = true)
 			OutlinedTextField(
@@ -267,13 +351,25 @@ private fun BlockCard(
 			OutlinedTextField(block.states, { onUpdate(index, block.copy(states = it)) }, Modifier.fillMaxWidth(), label = { Text("TODO states") }, singleLine = true)
 			OutlinedTextField(block.tags, { onUpdate(index, block.copy(tags = it)) }, Modifier.fillMaxWidth(), label = { Text("Tags") }, singleLine = true)
 			OutlinedTextField(block.categories, { onUpdate(index, block.copy(categories = it)) }, Modifier.fillMaxWidth(), label = { Text("Categories") }, singleLine = true)
-			Row(verticalAlignment = Alignment.CenterVertically) {
-				Text("Stuck projects", Modifier.weight(1f))
-				Switch(block.stuck, { onUpdate(index, block.copy(stuck = it)) })
+			Row(
+				Modifier
+					.fillMaxWidth()
+					.heightIn(min = 48.dp)
+					.toggleable(value = block.stuck, role = Role.Switch, onValueChange = { onUpdate(index, block.copy(stuck = it)) }),
+				verticalAlignment = Alignment.CenterVertically,
+			) {
+				Text("Stuck projects", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+				Switch(checked = block.stuck, onCheckedChange = null)
 			}
-			Row(verticalAlignment = Alignment.CenterVertically) {
-				Text("By tag", Modifier.weight(1f))
-				Switch(block.byTag, { onUpdate(index, block.copy(byTag = it)) })
+			Row(
+				Modifier
+					.fillMaxWidth()
+					.heightIn(min = 48.dp)
+					.toggleable(value = block.byTag, role = Role.Switch, onValueChange = { onUpdate(index, block.copy(byTag = it)) }),
+				verticalAlignment = Alignment.CenterVertically,
+			) {
+				Text("By tag", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+				Switch(checked = block.byTag, onCheckedChange = null)
 			}
 		}
 	}
