@@ -70,4 +70,25 @@ class TimestampTest {
 		}
 		assertEquals(31, rows)
 	}
+
+	@Test
+	fun hourlyRepeatDatesHandlesNonZeroMinutesAndOutOfRange() {
+		assertEquals(
+			listOf(LocalDate.of(2026, 11, 23), LocalDate.of(2026, 11, 24), LocalDate.of(2026, 11, 25)),
+			Fixtures.ts("<2026-11-23 Mon 09:30 +4h>").occurrences(LocalDate.of(2026, 11, 23), LocalDate.of(2026, 11, 25)),
+		)
+		assertEquals(
+			listOf(
+				LocalDate.of(2026, 11, 23),
+				LocalDate.of(2026, 11, 24),
+				LocalDate.of(2026, 11, 26),
+				LocalDate.of(2026, 11, 27),
+			),
+			Fixtures.ts("<2026-11-23 Mon 09:30 +36h>").occurrences(LocalDate.of(2026, 11, 23), LocalDate.of(2026, 11, 27)),
+		)
+		assertEquals(
+			emptyList<LocalDate>(),
+			Fixtures.ts("<2026-11-25 Wed +1d>").occurrences(LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 24)),
+		)
+	}
 }

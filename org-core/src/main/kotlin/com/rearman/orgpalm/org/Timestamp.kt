@@ -30,13 +30,51 @@ data class Repeater(val mark: String, val value: Int, val unit: RepeatUnit, val 
 	override fun toString(): String = "$mark$value${unit.code}${habit.orEmpty()}"
 
 	companion object {
-		private val RE = Regex("""(\.\+|\+\+|\+)(\d+)([hdwmy])(/\d+[hdwmy])?""")
+		fun parse(text: String): Repeater? = parse(text, 0, text.length)
 
-		fun parse(text: String): Repeater? {
-			val m = RE.matchEntire(text) ?: return null
-			val value = m.groupValues[2].toIntOrNull() ?: return null
-			val unit = RepeatUnit.of(m.groupValues[3][0]) ?: return null
-			return Repeater(m.groupValues[1], value, unit, m.groups[4]?.value)
+		internal fun parse(text: String, start: Int, end: Int): Repeater? {
+			if (end - start < 3) return null
+			val mark: String
+			var i = start
+			when (text[i]) {
+				'.' -> {
+					if (i + 1 >= end || text[i + 1] != '+') return null
+					mark = ".+"
+					i += 2
+				}
+				'+' -> {
+					if (i + 1 < end && text[i + 1] == '+') {
+						mark = "++"
+						i += 2
+					} else {
+						mark = "+"
+						i += 1
+					}
+				}
+				else -> return null
+			}
+			val numStart = i
+			var value = 0
+			while (i < end && text[i] in '0'..'9') {
+				val d = text[i] - '0'
+				if (value > (Int.MAX_VALUE - d) / 10) return null
+				value = value * 10 + d
+				i++
+			}
+			if (i == numStart || i >= end) return null
+			val unit = RepeatUnit.of(text[i++]) ?: return null
+			val habit: String?
+			if (i == end) {
+				habit = null
+			} else {
+				val habitStart = i
+				if (text[i++] != '/') return null
+				val hNumStart = i
+				while (i < end && text[i] in '0'..'9') i++
+				if (i == hNumStart || i != end - 1 || RepeatUnit.of(text[i]) == null) return null
+				habit = text.substring(habitStart, end)
+			}
+			return Repeater(mark, value, unit, habit)
 		}
 	}
 }
@@ -56,7 +94,7 @@ data class Timestamp(
 ) {
 	init {
 		require(end == null || start != null) { "An end time needs a start time" }
-		require(warning == null || WARNING.matches(warning)) { "Bad warning: $warning" }
+		require(warning == null || isValidWarning(warning)) { "Bad warning: $warning" }
 	}
 
 	fun format(): String = buildString {
@@ -144,6 +182,7 @@ data class Timestamp(
 	// (Jan 31 +1m gives Mar 3 in a common year): the arithmetic of org-closest-date, which
 	// calendar-absolute-from-gregorian lets overflow.
 	private fun repeatDates(r: Repeater, from: LocalDate, to: LocalDate): List<LocalDate> {
+		if (date.isAfter(to)) return emptyList()
 		val out = ArrayList<LocalDate>()
 		when (r.unit) {
 			RepeatUnit.DAY, RepeatUnit.WEEK -> {
@@ -174,12 +213,21 @@ data class Timestamp(
 				val step = r.value.toLong()
 				val t0 = moment
 				val fromT = from.atStartOfDay()
-				var k = if (fromT.isAfter(t0)) ChronoUnit.HOURS.between(t0, fromT) / step else 0L
+				val extraHour = if (t0.minute > 0) 1L else 0L
+				var k = if (fromT.isAfter(t0)) {
+					val hoursToFrom = ChronoUnit.HOURS.between(t0, fromT) + extraHour
+					(hoursToFrom + step - 1L) / step
+				} else 0L
 				while (true) {
 					val d = t0.plusHours(k * step).toLocalDate()
 					if (d.isAfter(to)) break
-					if (!d.isBefore(from) && out.lastOrNull() != d) out.add(d)
-					k++
+					if (!d.isBefore(from)) {
+						out.add(d)
+						val hoursToNext = ChronoUnit.HOURS.between(t0, d.plusDays(1).atStartOfDay()) + extraHour
+						k = maxOf(k + 1L, (hoursToNext + step - 1L) / step)
+					} else {
+						k++
+					}
 				}
 			}
 		}
@@ -209,11 +257,7 @@ data class Timestamp(
 
 	companion object {
 		private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-		private val SHAPE = Regex("""([<\[])(\d{4})-(\d{2})-(\d{2})([^<>\[\]\n]*?)[ \t]*([>\]])""")
-		private val TIME = Regex("""(\d{1,2}):(\d{2})(?:-(\d{1,2}):(\d{2}))?""")
-		private val WARNING = Regex("""--?\d+[hdwmy]""")
 		private val DELAY = Regex("""(\d+)([hdwmy])""")
-		private val DAY_NAME = Regex("""\p{L}+\.?""")
 
 		// An active timestamp, or what looks like one, anywhere in a line.
 		internal val ACTIVE = Regex("""<\d{4}-\d{2}-\d{2}[^<>\n]*>""")
@@ -228,48 +272,126 @@ data class Timestamp(
 		internal fun addMonths(date: LocalDate, months: Long): LocalDate =
 			date.withDayOfMonth(1).plusMonths(months).plusDays((date.dayOfMonth - 1).toLong())
 
-		private fun time(h: String, m: String): LocalTime? = try {
-			LocalTime.of(h.toInt(), m.toInt())
-		} catch (e: DateTimeException) {
-			null
+		private fun parseDigits(s: String, start: Int, end: Int): Int {
+			var v = 0
+			for (i in start until end) {
+				val d = s[i] - '0'
+				if (d !in 0..9) return -1
+				v = v * 10 + d
+			}
+			return v
+		}
+
+		private fun parsePositiveLong(s: String, start: Int, end: Int): Long? {
+			if (end <= start) return null
+			var v = 0L
+			for (i in start until end) {
+				val d = s[i] - '0'
+				if (d !in 0..9) return null
+				if (v > (Long.MAX_VALUE - d) / 10L) return null
+				v = v * 10L + d
+			}
+			return v
+		}
+
+		private fun parseTimePart(s: String, start: Int, end: Int): LocalTime? {
+			val colon = s.indexOf(':', start)
+			if (colon < 0 || colon >= end) return null
+			val hLen = colon - start
+			val mLen = end - colon - 1
+			if (hLen !in 1..2 || mLen != 2) return null
+			val h = parseDigits(s, start, colon)
+			val m = parseDigits(s, colon + 1, end)
+			if (h < 0 || m < 0 || h > 23 || m > 59) return null
+			return LocalTime.of(h, m)
+		}
+
+		private fun isDayName(s: String, start: Int, end: Int): Boolean {
+			val last = if (end > start && s[end - 1] == '.') end - 1 else end
+			if (last <= start) return false
+			for (i in start until last) {
+				if (!Character.isLetter(s[i])) return false
+			}
+			return true
+		}
+
+		internal fun isValidWarning(s: String, start: Int = 0, end: Int = s.length): Boolean {
+			if (end - start < 3 || s[start] != '-') return false
+			var i = start + 1
+			if (i < end && s[i] == '-') i++
+			val digitsEnd = end - 1
+			if (digitsEnd <= i) return false
+			val unit = s[digitsEnd]
+			if (unit != 'h' && unit != 'd' && unit != 'w' && unit != 'm' && unit != 'y') return false
+			for (k in i until digitsEnd) {
+				if (s[k] !in '0'..'9') return false
+			}
+			return true
 		}
 
 		// Parse one whole timestamp, active or inactive. Null for any other text, incl. a diary sexp, a
 		// range, or a date or time that does not exist.
 		fun parse(text: String): Timestamp? {
-			val m = SHAPE.matchEntire(text) ?: return null
-			val active = m.groupValues[1] == "<"
-			if (active != (m.groupValues[6] == ">")) return null
+			val len = text.length
+			if (len < 12) return null
+			val active = when (text[0]) {
+				'<' -> true
+				'[' -> false
+				else -> return null
+			}
+			if (text[len - 1] != (if (active) '>' else ']')) return null
+			if (text[5] != '-' || text[8] != '-') return null
+			val year = parseDigits(text, 1, 5)
+			val month = parseDigits(text, 6, 8)
+			val day = parseDigits(text, 9, 11)
+			if (year < 0 || month < 0 || day < 0) return null
 			val date = try {
-				LocalDate.of(m.groupValues[2].toInt(), m.groupValues[3].toInt(), m.groupValues[4].toInt())
+				LocalDate.of(year, month, day)
 			} catch (e: DateTimeException) {
 				return null
 			}
-			val rest = m.groupValues[5]
-			if (rest.isNotEmpty() && !OrgDocument.isBlankChar(rest[0])) return null
+			val contentEnd = len - 1
+			if (11 < contentEnd && !OrgDocument.isBlankChar(text[11])) return null
 			var start: LocalTime? = null
 			var end: LocalTime? = null
 			var repeater: Repeater? = null
 			var warning: String? = null
 			var warningFirst = false
-			val tokens = rest.split(' ', '\t').filter { it.isNotEmpty() }
-			for ((i, tok) in tokens.withIndex()) {
-				val tm = TIME.matchEntire(tok)
-				val rp = Repeater.parse(tok)
+			var i = 11
+			var tokenIndex = 0
+			while (i < contentEnd) {
+				while (i < contentEnd && OrgDocument.isBlankChar(text[i])) i++
+				if (i >= contentEnd) break
+				val tokStart = i
+				while (i < contentEnd && !OrgDocument.isBlankChar(text[i])) i++
+				val tokEnd = i
+				val c = text[tokStart]
 				when {
-					i == 0 && DAY_NAME.matches(tok) -> Unit
-					tm != null && start == null -> {
-						start = time(tm.groupValues[1], tm.groupValues[2]) ?: return null
-						if (tm.groupValues[3].isNotEmpty()) end = time(tm.groupValues[3], tm.groupValues[4]) ?: return null
+					tokenIndex == 0 && Character.isLetter(c) -> {
+						if (!isDayName(text, tokStart, tokEnd)) return null
 					}
-					rp != null && repeater == null -> repeater = rp
-					WARNING.matches(tok) && warning == null -> {
-						if (DELAY.find(tok)?.groupValues?.get(1)?.toLongOrNull() == null) return null
-						warning = tok
+					c in '0'..'9' && start == null -> {
+						val dash = text.indexOf('-', tokStart)
+						if (dash < 0 || dash >= tokEnd) {
+							start = parseTimePart(text, tokStart, tokEnd) ?: return null
+						} else {
+							start = parseTimePart(text, tokStart, dash) ?: return null
+							end = parseTimePart(text, dash + 1, tokEnd) ?: return null
+						}
+					}
+					(c == '+' || c == '.') && repeater == null -> {
+						repeater = Repeater.parse(text, tokStart, tokEnd) ?: return null
+					}
+					c == '-' && warning == null -> {
+						if (!isValidWarning(text, tokStart, tokEnd)) return null
+						val digitsStart = if (tokStart + 1 < tokEnd && text[tokStart + 1] == '-') tokStart + 2 else tokStart + 1
+						if (parsePositiveLong(text, digitsStart, tokEnd - 1) == null) return null
+						warning = text.substring(tokStart, tokEnd)
 						warningFirst = repeater == null
 					}
 					else -> return null
 				}
+				tokenIndex++
 			}
 			if (repeater == null) warningFirst = false
 			return Timestamp(date, start, end, repeater, warning, active, warningFirst)
