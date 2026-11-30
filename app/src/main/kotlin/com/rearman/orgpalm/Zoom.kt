@@ -1,13 +1,19 @@
 package com.rearman.orgpalm
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,12 +25,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,7 +45,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -46,13 +56,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.rearman.orgpalm.org.OrgFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -83,12 +96,6 @@ private const val PINCH_OUT = 1.33f
 // The width that a one-finger swipe must cross to step the date in Day, Week, & Month.
 private val SWIPE = 64.dp
 
-// The opacity of a Month cell outside the month in view.
-private const val DIM = 0.45f
-
-// The opacity of the primary color that tints today's column in Week & today's cell in Month.
-private const val TODAY_TINT = 0.12f
-
 // The most height that the band of untimed rows atop the Day & Week grids takes.
 private val BAND = 140.dp
 
@@ -103,21 +110,20 @@ private val HOUR = 48.dp
 private const val FIRST_HOUR = 7
 
 private val HOUR_LABELS = List(24) { "%02d:00".format(it) }
-private val CardShape = RoundedCornerShape(4.dp)
-private val PillShape = RoundedCornerShape(50)
-private val MonthBarStyle = TextStyle(fontSize = 10.sp, lineHeight = 10.sp)
 
 private val TITLE_DAY = DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy")
 private val TITLE_SHORT = DateTimeFormatter.ofPattern("MMM d")
 private val TITLE_MONTH = DateTimeFormatter.ofPattern("MMMM yyyy")
 private val DAY_SHORT = DateTimeFormatter.ofPattern("EEE d")
 
-// The bar that steps the date, which the top bar holds: the arrows close about the title, & Today
-// after them, shown only while today is out of view.
+// The bar that steps the date, which the top bar holds: previous/next icon buttons around the title,
+// & Today after them, shown only while today is out of view.
 @Composable
 fun DateBar(level: Level, focus: LocalDate, today: LocalDate, onFocus: (LocalDate) -> Unit) {
 	Row(verticalAlignment = Alignment.CenterVertically) {
-		Arrow("<") { onFocus(step(level, focus, -1)) }
+		IconButton(onClick = { onFocus(step(level, focus, -1)) }) {
+			Icon(painterResource(R.drawable.ic_chevron_left), contentDescription = "Previous ${level.label.lowercase()}")
+		}
 		Text(
 			title(level, focus),
 			Modifier.weight(1f, fill = false),
@@ -125,19 +131,11 @@ fun DateBar(level: Level, focus: LocalDate, today: LocalDate, onFocus: (LocalDat
 			maxLines = 1,
 			overflow = TextOverflow.Ellipsis,
 		)
-		Arrow(">") { onFocus(step(level, focus, 1)) }
+		IconButton(onClick = { onFocus(step(level, focus, 1)) }) {
+			Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = "Next ${level.label.lowercase()}")
+		}
 		if (!shows(level, focus, today)) TextButton(onClick = { onFocus(today) }) { Text("Today") }
 	}
-}
-
-@Composable
-private fun Arrow(text: String, onClick: () -> Unit) {
-	Text(
-		text,
-		Modifier.clip(CardShape).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
-		style = MaterialTheme.typography.titleMedium,
-		color = MaterialTheme.colorScheme.primary,
-	)
 }
 
 // Whether the level at [focus] shows [today].
@@ -148,7 +146,35 @@ private fun shows(level: Level, focus: LocalDate, today: LocalDate): Boolean = w
 	Level.MONTH -> today.withDayOfMonth(1) == focus.withDayOfMonth(1)
 }
 
-// The timeline: the level itself; the date in view ([focus]) is kept across a change of level.
+// Connected M3 Expressive button group for switching zoom levels alongside the pinch gesture.
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ZoomButtonGroup(level: Level, onLevel: (Level) -> Unit) {
+	val levels = Level.entries
+	Row(
+		modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+		horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+	) {
+		levels.forEachIndexed { index, item ->
+			ToggleButton(
+				checked = level == item,
+				onCheckedChange = { checked -> if (checked) onLevel(item) },
+				modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+				shapes = when (index) {
+					0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+					levels.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+					else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+				},
+				contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+			) {
+				Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+			}
+		}
+	}
+}
+
+// The timeline: the zoom level button group & the level itself; the date in view ([focus]) is kept
+// across a change of level.
 @Composable
 fun Timeline(
 	files: List<OrgFile>,
@@ -165,6 +191,7 @@ fun Timeline(
 	val currentOnLevel by rememberUpdatedState(onLevel)
 	val currentOnFocus by rememberUpdatedState(onFocus)
 	Column(Modifier.fillMaxSize()) {
+		ZoomButtonGroup(level, onLevel)
 		val levels = Level.entries
 		Box(
 			Modifier.weight(1f).fillMaxWidth().pinch(
@@ -184,34 +211,40 @@ fun Timeline(
 				),
 			),
 		) {
-			when (level) {
-				Level.AGENDA -> {
-					val agenda by produceState(initialValue = Agenda(emptyList(), emptyList()), files, focus, today) {
-						value = withContext(Dispatchers.Default) { Agenda.of(files, focus, today) }
+			AnimatedContent(
+				targetState = level,
+				transitionSpec = { fadeIn() togetherWith fadeOut() },
+				label = "zoomLevel",
+			) { targetLevel ->
+				when (targetLevel) {
+					Level.AGENDA -> {
+						val agenda by produceState(initialValue = Agenda(emptyList(), emptyList()), files, focus, today) {
+							value = withContext(Dispatchers.Default) { Agenda.of(files, focus, today) }
+						}
+						AgendaList(agenda, onOpen, onShow)
 					}
-					AgendaList(agenda, onOpen, onShow)
-				}
-				Level.DAY -> {
-					val days by produceState(initialValue = listOf(AgendaDay(focus, emptyList())), files, focus, today) {
-						value = withContext(Dispatchers.Default) { Agenda.days(files, focus, focus, today).withoutTodos() }
+					Level.DAY -> {
+						val days by produceState(initialValue = listOf(AgendaDay(focus, emptyList())), files, focus, today) {
+							value = withContext(Dispatchers.Default) { Agenda.days(files, focus, focus, today).withoutTodos() }
+						}
+						CalendarGrid(days, today, showDayNames = false, onOpen, onShow)
 					}
-					CalendarGrid(days, today, showDayNames = false, onOpen, onShow)
-				}
-				Level.WEEK -> {
-					val start = weekOf(focus)
-					val days by produceState(initialValue = emptyDays(start, start.plusDays(6)), files, start, today) {
-						value = withContext(Dispatchers.Default) { Agenda.days(files, start, start.plusDays(6), today).withoutTodos() }
+					Level.WEEK -> {
+						val start = weekOf(focus)
+						val days by produceState(initialValue = emptyDays(start, start.plusDays(6)), files, start, today) {
+							value = withContext(Dispatchers.Default) { Agenda.days(files, start, start.plusDays(6), today).withoutTodos() }
+						}
+						CalendarGrid(days, today, showDayNames = true, onOpen, onShow)
 					}
-					CalendarGrid(days, today, showDayNames = true, onOpen, onShow)
-				}
-				Level.MONTH -> {
-					val first = focus.withDayOfMonth(1)
-					val start = weekOf(first)
-					val end = weekOf(first.plusMonths(1).minusDays(1)).plusDays(6)
-					val days by produceState(initialValue = emptyDays(start, end), files, start, end, today) {
-						value = withContext(Dispatchers.Default) { Agenda.days(files, start, end, today).withoutTodos() }
+					Level.MONTH -> {
+						val first = focus.withDayOfMonth(1)
+						val start = weekOf(first)
+						val end = weekOf(first.plusMonths(1).minusDays(1)).plusDays(6)
+						val days by produceState(initialValue = emptyDays(start, end), files, start, end, today) {
+							value = withContext(Dispatchers.Default) { Agenda.days(files, start, end, today).withoutTodos() }
+						}
+						MonthGrid(days, first.month.value, today) { onFocus(it); onLevel(Level.DAY) }
 					}
-					MonthGrid(days, first.month.value, today) { onFocus(it); onLevel(Level.DAY) }
 				}
 			}
 		}
@@ -291,7 +324,7 @@ private fun Modifier.swipe(back: () -> Unit, ahead: () -> Unit): Modifier = poin
 private fun CalendarGrid(days: List<AgendaDay>, today: LocalDate, showDayNames: Boolean, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
 	val gutter = 44.dp
 	val line = MaterialTheme.colorScheme.outlineVariant
-	val todayBg = MaterialTheme.colorScheme.primary.copy(alpha = TODAY_TINT)
+	val todayBg = MaterialTheme.colorScheme.surfaceContainerHigh
 	val todayIdx = remember(showDayNames, days, today) {
 		if (showDayNames) days.indexOfFirst { it.date == today } else -1
 	}
@@ -318,7 +351,12 @@ private fun CalendarGrid(days: List<AgendaDay>, today: LocalDate, showDayNames: 
 		Row(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberCenteredScrollState(start))) {
 			Column(Modifier.width(gutter)) {
 				for (label in HOUR_LABELS) {
-					Text(label, Modifier.height(HOUR).padding(start = 4.dp), style = MaterialTheme.typography.labelSmall)
+					Text(
+						label,
+						Modifier.height(HOUR).padding(start = 4.dp),
+						style = MaterialTheme.typography.labelSmall,
+						color = MaterialTheme.colorScheme.onSurfaceVariant,
+					)
 				}
 			}
 			Row(
@@ -361,6 +399,7 @@ private fun DayTimedColumn(
 	val count = remember(lanes) { (lanes.maxOrNull() ?: 0) + 1 }
 	val starts = remember(timed) { IntArray(timed.size) { timed[it].time!!.toSecondOfDay() / 60 } }
 	val ends = remember(timed) { IntArray(timed.size) { CalendarLayout.minutesEnd(timed[it]) } }
+	val blockShape = MaterialTheme.shapes.extraSmall
 	Layout(
 		modifier = modifier,
 		content = {
@@ -371,10 +410,14 @@ private fun DayTimedColumn(
 				Box(
 					Modifier
 						.padding(1.dp)
-						.clip(CardShape)
-						.combinedClickable(onLongClick = { onShow(row) }) { onOpen(row) }
+						.clip(blockShape)
+						.combinedClickable(
+							onClickLabel = "Edit entry",
+							onLongClickLabel = "Show in outline",
+							onLongClick = { onShow(row) },
+						) { onOpen(row) }
 						.background(MaterialTheme.colorScheme.primaryContainer)
-						.padding(2.dp),
+						.padding(horizontal = 4.dp, vertical = 2.dp),
 				) {
 					Text(
 						label,
@@ -419,8 +462,8 @@ private fun WeekBand(days: List<AgendaDay>, today: LocalDate, gutter: Dp, onOpen
 	val bars = remember(days) { CalendarLayout.spans(days) }
 	val lanes = remember(bars) { CalendarLayout.spanLanes(bars) }
 	val count = remember(lanes) { (lanes.maxOrNull() ?: -1) + 1 }
-	val labelSize = MaterialTheme.typography.labelSmall.fontSize
-	val barStyle = remember(labelSize) { TextStyle(fontSize = labelSize, lineHeight = labelSize) }
+	val labelSmall = MaterialTheme.typography.labelSmall
+	val barStyle = remember(labelSmall) { labelSmall.copy(lineHeight = labelSmall.fontSize) }
 	Column(Modifier.fillMaxWidth().heightIn(max = BAND).padding(start = gutter)) {
 		if (count > 0 && days.isNotEmpty()) {
 			val dayCount = days.size
@@ -431,7 +474,11 @@ private fun WeekBand(days: List<AgendaDay>, today: LocalDate, gutter: Dp, onOpen
 						Bar(
 							s.row.title,
 							Modifier,
-							Modifier.combinedClickable(onLongClick = { onShow(s.row) }) { onOpen(s.row) },
+							Modifier.combinedClickable(
+								onClickLabel = "Edit entry",
+								onLongClickLabel = "Show in outline",
+								onLongClick = { onShow(s.row) },
+							) { onOpen(s.row) },
 							barStyle,
 						)
 					}
@@ -477,7 +524,7 @@ private fun Bar(text: String, place: Modifier, act: Modifier, style: TextStyle) 
 		text,
 		place
 			.padding(1.dp)
-			.clip(CardShape)
+			.clip(MaterialTheme.shapes.extraSmall)
 			.then(act)
 			.background(MaterialTheme.colorScheme.secondaryContainer)
 			.padding(horizontal = 4.dp)
@@ -499,8 +546,12 @@ private fun Untimed(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (Agenda
 		Modifier
 			.fillMaxWidth()
 			.padding(vertical = 1.dp)
-			.clip(CardShape)
-			.combinedClickable(onLongClick = { onShow(row) }) { onOpen(row) }
+			.clip(MaterialTheme.shapes.extraSmall)
+			.combinedClickable(
+				onClickLabel = "Edit entry",
+				onLongClickLabel = "Show in outline",
+				onLongClick = { onShow(row) },
+			) { onOpen(row) }
 			.background(MaterialTheme.colorScheme.secondaryContainer)
 			.padding(horizontal = 4.dp, vertical = 2.dp),
 		style = MaterialTheme.typography.labelSmall,
@@ -515,7 +566,7 @@ private fun Untimed(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (Agenda
 private fun TodayLabel(text: String, isToday: Boolean, color: Color) {
 	Text(
 		text,
-		if (isToday) Modifier.clip(PillShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp) else Modifier,
+		if (isToday) Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary).padding(horizontal = 6.dp) else Modifier,
 		style = MaterialTheme.typography.labelMedium,
 		fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
 		color = if (isToday) MaterialTheme.colorScheme.onPrimary else color,
@@ -525,11 +576,11 @@ private fun TodayLabel(text: String, isToday: Boolean, color: Color) {
 // The tint behind today's column or cell, & none behind any other.
 @Composable
 private fun todayTint(isToday: Boolean): Color =
-	if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = TODAY_TINT) else Color.Transparent
+	if (isToday) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent
 
 // The Month grid: a row per week, a cell per day w/ its date & the titles that fit, each in a bar, &
 // the week's spans as bars over their days below the dates; a tap on a day calls [onDay]. The days
-// of the months before & after are dimmed.
+// of the months before & after use surfaceContainerLow & onSurfaceVariant.
 @Composable
 private fun MonthGrid(days: List<AgendaDay>, month: Int, today: LocalDate, onDay: (LocalDate) -> Unit) {
 	val line = MaterialTheme.colorScheme.outlineVariant
@@ -549,6 +600,7 @@ private fun MonthGrid(days: List<AgendaDay>, month: Int, today: LocalDate, onDay
 					day.date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()),
 					Modifier.weight(1f).padding(4.dp),
 					style = MaterialTheme.typography.labelMedium,
+					color = MaterialTheme.colorScheme.onSurfaceVariant,
 				)
 			}
 		}
@@ -582,6 +634,8 @@ private fun MonthWeekRow(
 	val visibleBarIndices = remember(bars, lanes, visibleLanes) {
 		bars.indices.filter { lanes[it] < visibleLanes }
 	}
+	val labelSmall = MaterialTheme.typography.labelSmall
+	val monthBarStyle = remember(labelSmall) { labelSmall.copy(lineHeight = labelSmall.fontSize) }
 	Layout(
 		modifier = modifier.drawBehind { drawLine(line, Offset(0f, 0f), Offset(size.width, 0f)) },
 		content = {
@@ -592,9 +646,8 @@ private fun MonthWeekRow(
 						Modifier
 							.weight(1f)
 							.fillMaxHeight()
-							.background(if (inMonth) todayTint(day.date == today) else MaterialTheme.colorScheme.surfaceVariant)
-							.alpha(if (inMonth) 1f else DIM)
-							.clickable { onDay(day.date) }
+							.background(if (inMonth) todayTint(day.date == today) else MaterialTheme.colorScheme.surfaceContainerLow)
+							.clickable(onClickLabel = "Open day") { onDay(day.date) }
 							.padding(MONTH_PAD),
 					) {
 						Box(Modifier.height(MONTH_DATE)) {
@@ -612,18 +665,18 @@ private fun MonthWeekRow(
 						val room = maxOf(0, minOf(3, maxSlots) - visibleLanes)
 						val shownOthers = if (others.size + hiddenSpans > room) maxOf(0, room - 1) else others.size
 						for (i in 0 until shownOthers) {
-							Bar(others[i].title, Modifier.fillMaxWidth().height(SPAN_MONTH), Modifier, MonthBarStyle)
+							Bar(others[i].title, Modifier.fillMaxWidth().height(SPAN_MONTH), Modifier, monthBarStyle)
 						}
 						val hidden = (others.size - shownOthers) + hiddenSpans
 						if (hidden > 0) {
-							Text("+$hidden", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+							Text("+$hidden", style = labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 						}
 					}
 				}
 			}
 			// The bars take no taps, so that a tap on one opens its day as a tap on the cell does.
 			for (i in visibleBarIndices) {
-				Bar(bars[i].row.title, Modifier, Modifier, MonthBarStyle)
+				Bar(bars[i].row.title, Modifier, Modifier, monthBarStyle)
 			}
 		},
 	) { measurables, constraints ->

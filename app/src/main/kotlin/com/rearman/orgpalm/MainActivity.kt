@@ -2,44 +2,63 @@ package com.rearman.orgpalm
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -47,17 +66,21 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.toMutableStateList
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -66,6 +89,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rearman.orgpalm.org.OrgFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -80,8 +104,7 @@ class MainActivity : ComponentActivity() {
 	}
 }
 
-private val LocalDarkTheme = staticCompositionLocalOf { false }
-
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () -> Unit) {
 	// Until the store is read, the theme is the phone's, so a picked one can show a frame late.
@@ -92,6 +115,22 @@ private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () 
 		Theme.DARK -> true
 	}
 	val context = LocalContext.current
+	val activity = context as? ComponentActivity
+	DisposableEffect(activity, dark) {
+		activity?.enableEdgeToEdge(
+			statusBarStyle = if (dark) {
+				SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+			} else {
+				SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+			},
+			navigationBarStyle = if (dark) {
+				SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+			} else {
+				SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+			},
+		)
+		onDispose {}
+	}
 	val colors = remember(dark, context) {
 		when {
 			Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -99,9 +138,11 @@ private fun OrgPalmTheme(model: AppModel = viewModel(), content: @Composable () 
 			else -> lightColorScheme()
 		}
 	}
-	CompositionLocalProvider(LocalDarkTheme provides dark) {
-		MaterialTheme(colorScheme = colors, content = content)
-	}
+	MaterialExpressiveTheme(
+		colorScheme = colors,
+		motionScheme = MotionScheme.expressive(),
+		content = content,
+	)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -120,6 +161,10 @@ private fun App(model: AppModel = viewModel()) {
 	val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Route>() }
 	var focus by rememberSaveable { mutableStateOf(LocalDate.now()) }
 	var reveal by remember { mutableStateOf<Place?>(null) }
+
+	val snackbarHostState = remember { SnackbarHostState() }
+	val scope = rememberCoroutineScope()
+	val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
 	fun navigate(to: Route) {
 		if (to != route) {
@@ -154,7 +199,11 @@ private fun App(model: AppModel = viewModel()) {
 	val folders = foldersState
 	if (folders == null) {
 		// Wait for DataStore to emit folders so SettingsScreen doesn't flash on cold start.
-		Scaffold {}
+		Scaffold { innerPadding ->
+			Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+				CircularProgressIndicator()
+			}
+		}
 		return
 	}
 
@@ -166,16 +215,30 @@ private fun App(model: AppModel = viewModel()) {
 	val effectiveRoute = if (route is Route.Filter && activeSaved == null) Route.Timeline(Level.AGENDA) else route
 	val forcedSettings = folders.isEmpty()
 	val settingsShown = forcedSettings || effectiveRoute == Route.Settings
-	val timelineLevel = (effectiveRoute as? Route.Timeline)?.level ?: Level.AGENDA
+	val shownRoute = if (settingsShown) Route.Settings else effectiveRoute
+	val showBackIcon = !forcedSettings && backStack.isNotEmpty() && shownRoute !is Route.Timeline
 
 	Scaffold(
+		modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+		snackbarHost = { SnackbarHost(snackbarHostState) },
 		topBar = {
 			TopAppBar(
+				scrollBehavior = scrollBehavior,
+				navigationIcon = {
+					if (showBackIcon) {
+						IconButton(onClick = { popBack() }) {
+							Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back")
+						}
+					}
+				},
 				// The date bar sits in the title's place on the timeline, to leave the body more room.
 				title = {
-					when {
-						settingsShown -> Text("Settings")
-						effectiveRoute is Route.Timeline -> DateBar(effectiveRoute.level, focus, today) { focus = it }
+					when (shownRoute) {
+						Route.Settings -> Text("Settings")
+						is Route.Timeline -> DateBar(shownRoute.level, focus, today) { focus = it }
+						Route.Outline -> Text("Outline")
+						Route.EditFilters -> Text("Edit filters")
+						is Route.Filter -> Text(shownRoute.name)
 					}
 				},
 				actions = {
@@ -184,40 +247,71 @@ private fun App(model: AppModel = viewModel()) {
 							reveal = null
 							navigate(picked)
 						}
-					}
-					if (!forcedSettings) {
-						TextButton(onClick = { if (effectiveRoute == Route.Settings) popBack() else navigate(Route.Settings) }) {
-							Text(if (effectiveRoute == Route.Settings) "Done" else "Settings")
+						if (!forcedSettings) {
+							IconButton(onClick = { navigate(Route.Settings) }) {
+								Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+							}
 						}
 					}
 				},
 			)
 		},
 		floatingActionButton = {
-			if (!settingsShown) FloatingActionButton(onClick = { model.openCapture() }) { Text("+", style = MaterialTheme.typography.titleLarge) }
+			if (!settingsShown && shownRoute != Route.EditFilters) {
+				FloatingActionButton(onClick = { model.openCapture() }) {
+					Icon(painterResource(R.drawable.ic_add), contentDescription = "New entry")
+				}
+			}
 		},
 	) { padding ->
 		Column(Modifier.padding(padding).fillMaxSize()) {
-			error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
-			if (settingsShown) {
-				SettingsScreen(model, folders) { pick.launch(null) }
-			} else {
-				val uriByFile = remember(loaded) {
-					IdentityHashMap<OrgFile, Uri>(loaded.size).apply {
-						for (item in loaded) put(item.file, item.uri)
+			error?.let {
+				Surface(
+					color = MaterialTheme.colorScheme.errorContainer,
+					contentColor = MaterialTheme.colorScheme.onErrorContainer,
+					shape = MaterialTheme.shapes.small,
+					modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+				) {
+					Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+				}
+			}
+			val uriByFile = remember(loaded) {
+				IdentityHashMap<OrgFile, Uri>(loaded.size).apply {
+					for (item in loaded) put(item.file, item.uri)
+				}
+			}
+			val placeOf = remember(uriByFile) {
+				{ row: AgendaRow -> uriByFile[row.file]?.let { Place(it, row.file, row.entry) } }
+			}
+			val open: (AgendaRow) -> Unit = { row -> placeOf(row)?.let { model.openEdit(it) } }
+			val show: (AgendaRow) -> Unit = { row ->
+				placeOf(row)?.let {
+					reveal = it
+					navigate(Route.Outline)
+				}
+			}
+			AnimatedContent(
+				targetState = shownRoute,
+				transitionSpec = { fadeIn() togetherWith fadeOut() },
+				contentKey = { r ->
+					when (r) {
+						is Route.Timeline -> "timeline"
+						Route.Outline -> "outline"
+						is Route.Filter -> "filter:${r.builtIn}:${r.name}"
+						Route.EditFilters -> "editFilters"
+						Route.Settings -> "settings"
 					}
-				}
-				val placeOf = remember(uriByFile) {
-					{ row: AgendaRow -> uriByFile[row.file]?.let { Place(it, row.file, row.entry) } }
-				}
-				val open: (AgendaRow) -> Unit = { row -> placeOf(row)?.let { model.openEdit(it) } }
-				val show: (AgendaRow) -> Unit = { row ->
-					placeOf(row)?.let {
-						reveal = it
-						navigate(Route.Outline)
-					}
-				}
-				when (effectiveRoute) {
+				},
+				label = "route",
+				modifier = Modifier.weight(1f).fillMaxWidth(),
+			) { targetRoute ->
+				when (targetRoute) {
+					Route.Settings -> SettingsScreen(
+						model = model,
+						folders = folders,
+						onAddFolder = { pick.launch(null) },
+						onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+					)
 					Route.EditFilters -> FilterEditor(model) {
 						if (backStack.isNotEmpty()) popBack() else route = Route.Timeline(Level.AGENDA)
 					}
@@ -227,8 +321,7 @@ private fun App(model: AppModel = viewModel()) {
 					is Route.Filter -> activeSaved?.let { saved ->
 						key(saved.name) { FilterView(files, saved, today, open, show) }
 					}
-					is Route.Timeline -> Timeline(files, timelineLevel, { navigate(Route.Timeline(it)) }, focus, { focus = it }, today, open, show)
-					Route.Settings -> Unit
+					is Route.Timeline -> Timeline(files, targetRoute.level, { navigate(Route.Timeline(it)) }, focus, { focus = it }, today, open, show)
 				}
 			}
 		}
@@ -240,15 +333,11 @@ private fun App(model: AppModel = viewModel()) {
 private val DAY = DateTimeFormatter.ofPattern("EEEE")
 private val DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 private val TIME = DateTimeFormatter.ofPattern("HH:mm")
-private val RowShape = RoundedCornerShape(4.dp)
-private val TodoInkDark = Color(0xFFFFC0CB)
-private val TodoInkLight = Color(0xFFFF0000)
-private val DoneInkDark = Color(0xFF98FB98)
-private val DoneInkLight = Color(0xFF228B22)
+private val ListFabPadding = PaddingValues(bottom = 88.dp)
 
 @Composable
 fun AgendaList(agenda: Agenda, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
-	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
+	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState(), contentPadding = ListFabPadding) {
 		for (day in agenda.days) {
 			val dayKey = day.date.toString()
 			item(key = "day:$dayKey", contentType = "header") {
@@ -279,15 +368,31 @@ private fun Header(text: String) {
 		HorizontalDivider()
 		Text(
 			text,
-			Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+			Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp).semantics { heading() },
 			style = MaterialTheme.typography.titleSmall,
 			color = MaterialTheme.colorScheme.primary,
 		)
 	}
 }
 
+@Composable
+private fun SemanticBadge(text: String, containerColor: Color, contentColor: Color) {
+	Surface(
+		color = containerColor,
+		contentColor = contentColor,
+		shape = MaterialTheme.shapes.extraSmall,
+	) {
+		Text(
+			text,
+			Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+			style = MaterialTheme.typography.labelSmall,
+			fontWeight = FontWeight.SemiBold,
+		)
+	}
+}
+
 // Time, leaders, state, priority, title, tags (own, then inherited), & category. A tap opens the sheet,
-// & a long press shows the entry in the outline. Each row sits in a bubble of the colors of the Day &
+// & a long press shows the entry in the outline. Each row sits in a surface of the colors of the Day &
 // Week grids: a timed row's, else an untimed row's.
 @Composable
 fun AgendaLine(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
@@ -295,32 +400,51 @@ fun AgendaLine(row: AgendaRow, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) 
 	val colors = MaterialTheme.colorScheme
 	val fill = if (row.time != null) colors.primaryContainer else colors.secondaryContainer
 	val ink = if (row.time != null) colors.onPrimaryContainer else colors.onSecondaryContainer
-	// Emacs's default org-todo & org-done faces: Red1 & ForestGreen on a light background, Pink &
-	// PaleGreen on a dark one. The leaders take the org-todo color too.
-	val dark = LocalDarkTheme.current
-	val todoInk = if (dark) TodoInkDark else TodoInkLight
-	val doneInk = if (dark) DoneInkDark else DoneInkLight
 	val timeText = remember(row.time) { row.time?.let { TIME.format(it) } }
 	val tagsText = remember(e.tags) { if (e.tags.isNotEmpty()) e.tags.joinToString(":", ":", ":") else null }
 	val inheritedText = remember(e.inheritedTags) { if (e.inheritedTags.isNotEmpty()) e.inheritedTags.joinToString(":", ":", ":") else null }
-	CompositionLocalProvider(LocalContentColor provides ink) {
+	Surface(
+		color = fill,
+		contentColor = ink,
+		shape = MaterialTheme.shapes.small,
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(horizontal = 12.dp, vertical = 4.dp),
+	) {
 		Column(
 			Modifier
 				.fillMaxWidth()
-				.padding(horizontal = 8.dp, vertical = 2.dp)
-				.clip(RowShape)
-				.combinedClickable(onLongClick = { onShow(row) }) { onOpen(row) }
-				.background(fill)
-				.padding(horizontal = 8.dp, vertical = 4.dp),
+				.heightIn(min = 48.dp)
+				.combinedClickable(
+					onClickLabel = "Edit entry",
+					onLongClickLabel = "Show in outline",
+					onLongClick = { onShow(row) },
+				) { onOpen(row) }
+				.padding(horizontal = 12.dp, vertical = 8.dp),
+			verticalArrangement = Arrangement.spacedBy(4.dp),
 		) {
-			Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-				timeText?.let { Text(it) }
-				for (leader in row.leaders) Text(leader, color = todoInk)
-				e.state?.let { Text(it, fontWeight = FontWeight.Bold, color = if (e.done) doneInk else todoInk) }
-				e.priority?.let { Text("[#$it]", color = colors.secondary) }
-				Text(row.title, Modifier.weight(1f))
+			Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+				timeText?.let { Text(it, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium) }
+				for (leader in row.leaders) {
+					Text(leader, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+				}
+				e.state?.let {
+					SemanticBadge(
+						text = it,
+						containerColor = if (e.done) colors.tertiaryContainer else colors.errorContainer,
+						contentColor = if (e.done) colors.onTertiaryContainer else colors.onErrorContainer,
+					)
+				}
+				e.priority?.let {
+					SemanticBadge(
+						text = "[#$it]",
+						containerColor = colors.surfaceContainerHighest,
+						contentColor = colors.onSurface,
+					)
+				}
+				Text(row.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
 			}
-			Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+			Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 				Text(e.category, style = MaterialTheme.typography.labelMedium)
 				tagsText?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
 				inheritedText?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
@@ -360,11 +484,16 @@ fun FilterView(files: List<OrgFile>, filter: SavedFilter, today: LocalDate, onOp
 			out
 		}
 	}
-	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState()) {
+	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState(), contentPadding = ListFabPadding) {
 		items(flat, key = { it.key }, contentType = { it::class }) { item ->
 			when (item) {
 				is FilterItem.BlockHeader -> Header(item.text)
-				is FilterItem.GroupHeader -> Text(item.label, Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelLarge)
+				is FilterItem.GroupHeader -> Text(
+					item.label,
+					Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp).semantics { heading() },
+					style = MaterialTheme.typography.labelLarge,
+					color = MaterialTheme.colorScheme.onSurfaceVariant,
+				)
 				is FilterItem.RowItem -> AgendaLine(item.row, onOpen, onShow)
 			}
 		}
@@ -413,7 +542,7 @@ private val BackStackSaver = listSaver<SnapshotStateList<Route>, String>(
 	restore = { it.map(::decodeRoute).toMutableStateList() },
 )
 
-// The overflow menu: the timeline, the outline browser, a saved or built-in filter, or the filter editor.
+// The views menu: the timeline, the outline browser, a saved or built-in filter, or the filter editor.
 @Composable
 private fun ViewsMenu(current: Route, filters: List<SavedFilter>, onPick: (Route) -> Unit) {
 	var open by remember { mutableStateOf(false) }
@@ -424,16 +553,24 @@ private fun ViewsMenu(current: Route, filters: List<SavedFilter>, onPick: (Route
 		Route.EditFilters -> "Edit filters"
 		Route.Settings -> "Settings"
 	}
-	TextButton(onClick = { open = true }) { Text(label) }
-	DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-		DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(Route.Timeline(Level.AGENDA)); open = false })
-		DropdownMenuItem(text = { Text("Outline") }, onClick = { onPick(Route.Outline); open = false })
-		for (f in Filters.BUILT_IN) {
-			DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = true)); open = false })
+	Box {
+		TextButton(onClick = { open = true }) {
+			Text(label)
+			Spacer(Modifier.width(2.dp))
+			Icon(painterResource(R.drawable.ic_expand_more), contentDescription = null, modifier = Modifier.size(18.dp))
 		}
-		for (f in filters) {
-			DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = false)); open = false })
+		DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+			DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(Route.Timeline(Level.AGENDA)); open = false })
+			DropdownMenuItem(text = { Text("Outline") }, onClick = { onPick(Route.Outline); open = false })
+			HorizontalDivider()
+			for (f in Filters.BUILT_IN) {
+				DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = true)); open = false })
+			}
+			for (f in filters) {
+				DropdownMenuItem(text = { Text(f.name) }, onClick = { onPick(Route.Filter(f.name, builtIn = false)); open = false })
+			}
+			HorizontalDivider()
+			DropdownMenuItem(text = { Text("Edit filters") }, onClick = { onPick(Route.EditFilters); open = false })
 		}
-		DropdownMenuItem(text = { Text("Edit filters") }, onClick = { onPick(Route.EditFilters); open = false })
 	}
 }
