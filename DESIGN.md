@@ -201,7 +201,7 @@ A move to another heading goes as `org-refile` does: the entry's subtree goes to
 * One standalone Gradle build in this repository, w/ no tie to palm-suite.
 * `:org-core`: a Kotlin JVM module w/ no runtime dependency, holding the parser, the entry model, the writer, & the anchor that finds an edited heading in fresh text. JUnit 4 tests round-trip fixture files: parse, write unchanged, & compare bytes; then edit each field & compare against a fixture that Emacs produced for the same edit. `tools/make-fixtures.el` makes those fixtures through Org's own commands.
 * `:app`: the Android app (Jetpack Compose & Material 3).
-* CI (GitHub Actions) runs `gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace` on JDK 17 & Gradle 9.4.1, uploads `org-handheld.apk` on branch/manual builds, & publishes GitHub Releases on `org-handheld-v*` tags.
+* CI (GitHub Actions) runs `gradle :org-core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace` on JDK 17 & Gradle 9.4.1, uploads `org-handheld.apk` on branch/manual builds, & publishes GitHub Releases on `org-handheld-v*` tags.
 
 ## 7. Build phases
 

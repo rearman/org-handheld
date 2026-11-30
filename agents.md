@@ -33,7 +33,7 @@ org-palm (repo & APK name `org-handheld`) is an Android front end for any org fi
 
 ## Building & testing
 
-This machine has no JDK, Gradle, or Android SDK. Tests & builds run in CI alone (`.github/workflows/build.yml`, triggered on push to `master`, tags `org-handheld-v*`, & `workflow_dispatch`): `gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace`, on JDK 17 (Temurin) & Gradle 9.4.1. Verify every code change carefully by reading it.
+This machine has no JDK, Gradle, or Android SDK. Tests & builds run in CI alone (`.github/workflows/build.yml`, triggered on push to `master`, tags `org-handheld-v*`, & `workflow_dispatch`): `gradle :org-core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace`, on JDK 17 (Temurin) & Gradle 9.4.1. Verify every code change carefully by reading it.
 
 Both debug & release builds are signed w/ the key kept in the repository (`app/debug.keystore`, alias `androiddebugkey`), so each new build installs over the old one. Branch & manual CI runs upload `org-handheld.apk` as an unzipped artifact.
 
@@ -49,7 +49,7 @@ A second run must give no diff. Where Emacs & `DESIGN.md` differ, Kotlin follows
 
 ## Conventions
 
-* Keep `:app` logic testable on the JVM: pure layout, filtering, agenda, cache, & codec logic belongs outside Compose composables & gets JUnit 4 unit tests under `:app:testReleaseUnitTest`.
+* Keep `:app` logic testable on the JVM: pure layout, filtering, agenda, cache, & codec logic belongs outside Compose composables & gets JUnit 4 unit tests under `:app:testDebugUnitTest`.
 * Performance invariants:
 	* Never run SAF I/O, `OrgFile.entries`, `Agenda.days()`, `Filters.rows()`, or `Alarms.rescheduleCached()` on the Main thread.
 	* Keep `:org-core` model types deeply immutable so `app/compose-stability.conf` remains sound.

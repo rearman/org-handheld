@@ -37,11 +37,12 @@ jobs:
         with:
           gradle-version: '9.4.1'
 
-      # The Ubuntu runner carries an Android SDK; :app:testReleaseUnitTest runs the app's JVM unit
-      # tests against the release variant. The release APK is signed w/ the key kept in the repository
-      # (app/debug.keystore), so that each new build installs over the old one.
+      # The Ubuntu runner carries an Android SDK; :app:testDebugUnitTest runs the app's JVM unit
+      # tests (AGP disables release unit tests when R8 is enabled). The release APK is signed w/ the
+      # key kept in the repository (app/debug.keystore), so that each new build installs over the old
+      # one.
       - name: Test and build release
-        run: gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace
+        run: gradle :org-core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace
 
       # A tag build names the APK after the tag, for example org-handheld-v0.2.apk.
       - name: Rename APK

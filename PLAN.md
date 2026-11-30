@@ -2,7 +2,7 @@
 
 `DESIGN.md` is the spec. Initial feature phases 1 to 7 (w/ 1b) are complete. This file is the active roadmap from the full project audit, ordered **performance first** from build/architecture down to loop-level allocations, plus correctness bugs and agent-doc cleanup.
 
-Each phase is designed to land independently in one or more clean commits and pass CI (`gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace` once Phase 1 updates CI). Because this machine has no local JDK, Gradle, or Android SDK, **verify every edit by careful static reading** (imports, nullability, visibility, Compose compiler rules, and exact test assertions) before handing back to the user.
+Each phase is designed to land independently in one or more clean commits and pass CI (`gradle :org-core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace` once Phase 1 updates CI). Because this machine has no local JDK, Gradle, or Android SDK, **verify every edit by careful static reading** (imports, nullability, visibility, Compose compiler rules, and exact test assertions) before handing back to the user.
 
 ---
 
@@ -42,7 +42,7 @@ Goal: unlock R8 + Compose stability, eliminate the worst Main-thread stalls/ANR 
 
 ### 1.2 CI & Manifest Hygiene (`.github/workflows/build.yml`, `app/src/main/AndroidManifest.xml`)
 * `.github/workflows/build.yml`:
-	* Combine lines 34 & 40 into one Gradle invocation targeting release tests alone (avoids compiling/testing `:app` twice): `gradle :org-core:test :app:testReleaseUnitTest :app:assembleRelease --stacktrace`.
+	* Combine lines 34 & 40 into one Gradle invocation: `gradle :org-core:test :app:testDebugUnitTest :app:assembleRelease --stacktrace` (AGP disables `testReleaseUnitTest` when R8 is enabled on `release`).
 	* Add `timeout-minutes: 20` on `build` and workflow-level `concurrency` (`group: ${{ github.workflow }}-${{ github.ref }}`, `cancel-in-progress: ${{ github.ref_type != 'tag' }}`).
 	* Guard release steps (lines 64 & 78) with `github.ref_type == 'tag' && startsWith(github.ref_name, 'org-handheld-v')`. Split release publishing into a dependent `release` job so branch builds run with `permissions: contents: read`.
 * `app/src/main/AndroidManifest.xml`:
