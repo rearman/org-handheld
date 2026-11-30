@@ -39,4 +39,19 @@ class CalendarLayoutTest {
 		assertEquals(listOf(0 to 2, 1 to 3), spans.map { it.first to it.last })
 		assertEquals(listOf(0, 1), CalendarLayout.spanLanes(spans))
 	}
+
+	@Test
+	fun samePathFilesInDifferentFoldersDoNotCollideInSpans() {
+		val from = LocalDate.of(2026, 11, 23)
+		val to = LocalDate.of(2026, 11, 29)
+		val textA = "* Trip A\n<2026-11-23 Mon>--<2026-11-25 Wed>\n"
+		val textB = "* Trip B\n<2026-11-23 Mon>--<2026-11-25 Wed>\n"
+		val fileA = OrgFile.parse("shared.org", textA, OrgSettings.STARTING)
+		val fileB = OrgFile.parse("shared.org", textB, OrgSettings.STARTING)
+		val days = Agenda.days(listOf(fileA, fileB), from, to, from)
+		val spans = CalendarLayout.spans(days)
+		assertEquals(2, spans.size)
+		assertEquals(listOf("Trip A", "Trip B"), spans.map { it.row.title })
+		assertEquals(listOf(0, 1), CalendarLayout.spanLanes(spans))
+	}
 }
