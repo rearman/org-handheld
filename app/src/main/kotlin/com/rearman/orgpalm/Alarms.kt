@@ -10,8 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import com.rearman.orgpalm.org.Entry
 import com.rearman.orgpalm.org.FieldChange
 import com.rearman.orgpalm.org.OrgFile
+import com.rearman.orgpalm.org.RepeatUnit
+import com.rearman.orgpalm.org.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,9 +26,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 // The alarms of PLAN.md phase 6: an entry w/ :APPT_WARNTIME: warns that many minutes ere the start of
 // each timed occurrence, as org-agenda-to-appt reads it; an entry w/o it has no alarm (DESIGN.md
@@ -70,28 +75,83 @@ object Alarms {
 	fun nextLoaded(loaded: List<Loaded>, now: LocalDateTime): List<Alarm> =
 		nextKeyed(loaded.map { it.uri.toString() to it.file }, now)
 
+	private data class ScheduledEntry(val alarm: Alarm, val atMillis: Long)
+
 	private fun nextKeyed(files: List<Pair<String, OrgFile>>, now: LocalDateTime): List<Alarm> {
 		val out = ArrayList<Alarm>()
 		val usedIds = HashSet<Int>()
-		val today = now.toLocalDate()
+		val lastDate = now.toLocalDate().plusDays(WINDOW_DAYS)
 		for ((key, file) in files) {
 			for (e in file.entries) {
-				if (e.done) continue
+				if (e.done || !e.inAgenda) continue
 				val warn = e.property(FieldChange.WARN_TIME)?.trim()?.toIntOrNull()?.takeIf { it >= 0 } ?: continue
-				for (d in e.agendaDates(today, today.plusDays(WINDOW_DAYS))) {
-					val time = Agenda.stampOn(e, d)?.start ?: continue
-					val start = d.atTime(time)
-					val at = start.minusMinutes(warn.toLong())
-					if (at.isAfter(now)) {
-						var id = "$key\n${e.anchor.lineIndex}\n${e.anchor.headingLine}".hashCode()
-						while (!usedIds.add(id)) id++
-						out.add(Alarm(id, at, start, e.title))
-						break
-					}
-				}
+				val start = earliestTimedStart(e, now.plusMinutes(warn.toLong()), lastDate) ?: continue
+				val at = start.minusMinutes(warn.toLong())
+				var id = "$key\n${e.anchor.lineIndex}\n${e.anchor.headingLine}".hashCode()
+				while (!usedIds.add(id)) id++
+				out.add(Alarm(id, at, start, e.title))
 			}
 		}
-		return out.sortedBy { it.at }.take(MAX_ALARMS)
+		out.sortBy { it.at }
+		return if (out.size > MAX_ALARMS) out.subList(0, MAX_ALARMS) else out
+	}
+
+	// Finds the earliest timed occurrence of [e] strictly after [minStart] on or before [lastDate],
+	// inspecting only timed sources (scheduled, deadline, active stamps, same-day timed ranges).
+	private fun earliestTimedStart(e: Entry, minStart: LocalDateTime, lastDate: LocalDate): LocalDateTime? {
+		val minDate = minStart.toLocalDate()
+		if (minDate.isAfter(lastDate)) return null
+		val minTime = minStart.toLocalTime()
+		var best: LocalDateTime? = null
+
+		fun consider(ts: Timestamp, planning: Boolean, scheduled: Boolean) {
+			val time = ts.start ?: return
+			if (!ts.active) return
+			val from = if (time.isAfter(minTime)) minDate else minDate.plusDays(1)
+			val to = best?.toLocalDate()?.let { minOf(lastDate, it) } ?: lastDate
+			if (from.isAfter(to)) return
+			val d = firstOccurrence(ts, from, to, planning, scheduled) ?: return
+			val candidate = d.atTime(time)
+			if (best == null || candidate.isBefore(best)) best = candidate
+		}
+
+		e.scheduled?.let { consider(it, planning = true, scheduled = true) }
+		e.deadline?.let { consider(it, planning = true, scheduled = false) }
+		for (ts in e.activeStamps) consider(ts, planning = false, scheduled = false)
+		for (r in e.ranges) {
+			if (r.multiDay) continue
+			val time = r.start.start ?: continue
+			val d = r.startDate
+			if (d.isBefore(minDate) || d.isAfter(lastDate)) continue
+			val candidate = d.atTime(time)
+			if (candidate.isAfter(minStart) && (best == null || candidate.isBefore(best))) {
+				best = candidate
+			}
+		}
+		return best
+	}
+
+	private fun firstOccurrence(ts: Timestamp, from: LocalDate, to: LocalDate, planning: Boolean, scheduled: Boolean): LocalDate? {
+		if (!ts.active || to.isBefore(from)) return null
+		val r = ts.repeater
+		if (r == null || r.value == 0 || (!planning && ts.warning != null && !ts.warningFirst)) {
+			if (scheduled && ts.warning != null) return null
+			return if (!ts.date.isBefore(from) && !ts.date.isAfter(to)) ts.date else null
+		}
+		if (ts.date.isAfter(to)) return null
+		return when (r.unit) {
+			RepeatUnit.DAY, RepeatUnit.WEEK -> {
+				val step = r.value.toLong() * (if (r.unit == RepeatUnit.WEEK) 7 else 1)
+				val first = if (from.isAfter(ts.date)) Math.floorDiv(ChronoUnit.DAYS.between(ts.date, from) + step - 1, step) else 0L
+				var d = ts.date.plusDays(first * step)
+				if (scheduled && ts.warning != null && d == ts.date) d = d.plusDays(step)
+				if (!d.isAfter(to)) d else null
+			}
+			RepeatUnit.MONTH, RepeatUnit.YEAR, RepeatUnit.HOUR -> {
+				val dates = if (planning) ts.planningDates(from, to, scheduled) else ts.occurrences(from, to)
+				dates.firstOrNull()
+			}
+		}
 	}
 
 	// Cancels changed/obsolete alarms & schedules [loaded], serialized across walk & receivers.
@@ -115,32 +175,69 @@ object Alarms {
 		}
 	}
 
+	private fun sameSchedule(a: ScheduledEntry, b: ScheduledEntry): Boolean =
+		a.atMillis == b.atMillis && a.alarm.start == b.alarm.start && a.alarm.title == b.alarm.title
+
 	private fun applyScheduleLocked(context: Context, alarms: List<Alarm>, force: Boolean) {
 		val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-		val encoded = encode(alarms)
-		if (!force && encoded == prefs.getString(SCHEDULED, null)) return
-		val am = context.getSystemService(AlarmManager::class.java) ?: return
-		val oldIds = prefs.getStringSet(IDS, emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }
-		for (old in oldIds) am.cancel(pending(context, old, null, 0L))
 		val zone = ZoneId.systemDefault()
-		val scheduledIds = HashSet<String>()
-		for (a in alarms) {
-			val millis = a.at.atZone(zone).toInstant().toEpochMilli()
-			val pi = pending(context, a.id, a, millis)
+		val newEntries = alarms.map { a -> ScheduledEntry(a, a.at.atZone(zone).toInstant().toEpochMilli()) }
+		val encoded = encode(zone.id, newEntries)
+		val prevRaw = prefs.getString(SCHEDULED, null)
+		if (!force && encoded == prevRaw) return
+		val am = context.getSystemService(AlarmManager::class.java) ?: return
+
+		val oldIdSet = prefs.getStringSet(IDS, emptySet()).orEmpty()
+		val prevById: Map<Int, ScheduledEntry> = if (!force && prevRaw != null) {
+			decodeEntries(prevRaw).associateBy { it.alarm.id }
+		} else {
+			emptyMap()
+		}
+		val newById = newEntries.associateBy { it.alarm.id }
+
+		for (rawId in oldIdSet) {
+			val oldId = rawId.toIntOrNull() ?: continue
+			val next = newById[oldId]
+			val prev = prevById[oldId]
+			if (force || next == null || prev == null || !sameSchedule(prev, next)) {
+				cancelPending(context, am, oldId)
+			}
+		}
+
+		val scheduledIds = HashSet<String>(newEntries.size)
+		val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+		for (entry in newEntries) {
+			val a = entry.alarm
+			val idStr = a.id.toString()
+			val prev = prevById[a.id]
+			if (!force && prev != null && sameSchedule(prev, entry) && idStr in oldIdSet) {
+				scheduledIds.add(idStr)
+				continue
+			}
+			val pi = pending(context, a.id, a, entry.atMillis)
 			// W/o the exact-alarm grant (API 31 & up), the alarm rings inexactly rather than not at all.
 			runCatching {
-				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
-					am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+				if (canExact) {
+					am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entry.atMillis, pi)
 				} else {
-					am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+					am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entry.atMillis, pi)
 				}
-				scheduledIds.add(a.id.toString())
+				scheduledIds.add(idStr)
 			}
 		}
 		prefs.edit()
 			.putStringSet(IDS, scheduledIds)
 			.putString(SCHEDULED, encoded)
 			.commit()
+	}
+
+	private fun cancelPending(context: Context, am: AlarmManager, id: Int) {
+		val intent = Intent(context, AlarmReceiver::class.java)
+		val pi = PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+		if (pi != null) {
+			am.cancel(pi)
+			pi.cancel()
+		}
 	}
 
 	// Reads the folders fresh & schedules, isolating per-folder & per-file errors.
@@ -270,18 +367,53 @@ object Alarms {
 		}
 	}
 
-	private fun encode(alarms: List<Alarm>): String = JSONArray(
-		alarms.map { a ->
-			JSONObject()
-				.put("id", a.id)
-				.put("at", a.at.toString())
-				.put("start", a.start.toString())
-				.put("title", a.title)
-		},
-	).toString()
+	private fun encode(zoneId: String, entries: List<ScheduledEntry>): String = JSONObject()
+		.put("zone", zoneId)
+		.put(
+			"alarms",
+			JSONArray(
+				entries.map { e ->
+					val a = e.alarm
+					JSONObject()
+						.put("id", a.id)
+						.put("atMillis", e.atMillis)
+						.put("at", a.at.toString())
+						.put("start", a.start.toString())
+						.put("title", a.title)
+				},
+			),
+		)
+		.toString()
+
+	private fun decodeEntries(raw: String): List<ScheduledEntry> = runCatching {
+		val trimmed = raw.trimStart()
+		if (!trimmed.startsWith("{")) return@runCatching emptyList()
+		val obj = JSONObject(trimmed)
+		val arr = obj.optJSONArray("alarms") ?: return@runCatching emptyList()
+		(0 until arr.length()).mapNotNull { i ->
+			runCatching {
+				val o = arr.getJSONObject(i)
+				if (!o.has("atMillis")) return@mapNotNull null
+				ScheduledEntry(
+					alarm = Alarm(
+						id = o.getInt("id"),
+						at = LocalDateTime.parse(o.getString("at")),
+						start = LocalDateTime.parse(o.getString("start")),
+						title = o.getString("title"),
+					),
+					atMillis = o.getLong("atMillis"),
+				)
+			}.getOrNull()
+		}
+	}.getOrDefault(emptyList())
 
 	private fun decode(raw: String): List<Alarm> = runCatching {
-		val arr = JSONArray(raw)
+		val trimmed = raw.trimStart()
+		val arr = if (trimmed.startsWith("{")) {
+			JSONObject(trimmed).optJSONArray("alarms") ?: return@runCatching emptyList()
+		} else {
+			JSONArray(trimmed)
+		}
 		(0 until arr.length()).mapNotNull { i ->
 			runCatching {
 				val o = arr.getJSONObject(i)

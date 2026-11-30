@@ -76,4 +76,48 @@ class FiltersTest {
 		val text = "* TODO Open\n* DONE Closed\n* Plain\n"
 		assertEquals(listOf("Open"), titles(Block("All TODOs", allTodo = true), text))
 	}
+
+	@Test
+	fun stuckRespectsCustomTodoKeywordsAndNestedProjects() {
+		val custom = """
+			#+TODO: OPEN | CLOSED
+			* Custom project :undertaking:
+			** NEXT step is a plain title, not a keyword
+			** WAITING room note
+		""".trimIndent() + "\n"
+		assertEquals(listOf("Custom project"), titles(Block("STUCK", stuck = true), custom))
+
+		val nested = """
+			* Outer :undertaking:
+			** Inner stuck :undertaking:
+			*** TODO Do work
+			** NEXT Sibling unblocks outer only
+			* Outer2 :undertaking:
+			** Inner active :undertaking:
+			*** NEXT Unblocks both
+		""".trimIndent() + "\n"
+		assertEquals(listOf("Inner stuck"), titles(Block("STUCK", stuck = true), nested))
+	}
+
+	@Test
+	fun inheritedTagsMatchFilterAndByTagLastTag() {
+		val text = """
+			* Parent :office:
+			** NEXT Child without own tags
+			** NEXT Child with own tag :call:
+		""".trimIndent() + "\n"
+		assertEquals(
+			listOf("Parent", "Child without own tags", "Child with own tag"),
+			titles(Block("office", tags = setOf("office")), text),
+		)
+		val byTag = Filters.rows(
+			Block("By tag", states = setOf("NEXT"), byTag = true),
+			listOf(OrgFile.parse("a.org", text, OrgSettings.STARTING)),
+			today,
+		).rows
+		assertEquals(
+			listOf("call" to "Child with own tag", "office" to "Child without own tags"),
+			byTag.map { it.first to it.second.entry.title },
+		)
+	}
 }

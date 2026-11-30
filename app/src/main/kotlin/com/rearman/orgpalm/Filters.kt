@@ -1,7 +1,6 @@
 package com.rearman.orgpalm
 
 import com.rearman.orgpalm.org.Entry
-import com.rearman.orgpalm.org.Heading
 import com.rearman.orgpalm.org.OrgFile
 import java.time.LocalDate
 
@@ -52,12 +51,15 @@ object Filters {
 
 	// init.el's org-stuck-projects, '("+undertaking/-DONE-BELAYED" ("NEXT" "WAITING") nil ""): a
 	// project is a heading tagged undertaking that is not in a done state (per file.keywords.done), &
-	// it is stuck when no heading line of its subtree, its own included, starts w/ NEXT or WAITING.
+	// it is stuck when no heading of its subtree, its own included, has TODO state NEXT or WAITING.
 	private const val PROJECT_TAG = "undertaking"
-	private val ACTIVE = listOf("NEXT", "WAITING")
-	private val ACTIVE_HEADING = Regex("""^\*+[ \t]+(${ACTIVE.joinToString("|") { Regex.escape(it) }})(?:[ \t]|$)""")
+	private val ACTIVE = setOf("NEXT", "WAITING")
 	private val EFFORT_HM = Regex("""(\d+):(\d{2})""")
 	private val EFFORT_UNIT = Regex("""(\d+(?:\.\d+)?)\s*(min|h|d|w|m|y)""")
+	private val URGENCY_ORDER = compareByDescending<AgendaRow> { it.urgency }
+	private val BY_TAG_ORDER = compareBy<Triple<String?, Int, AgendaRow>, String?>(nullsLast()) { it.first }
+		.thenByDescending { it.third.priority }
+		.thenBy { it.second }
 
 	fun rows(block: Block, files: List<OrgFile>, today: LocalDate): BlockRows {
 		if (block.span > 0) {
@@ -65,20 +67,25 @@ object Filters {
 			return BlockRows(block, days.flatMap { d -> d.rows.map { null to it } })
 		}
 		val rows = ArrayList<AgendaRow>()
-		for (file in files) {
-			for (e in file.entries) {
-				if (!e.inAgenda) continue
-				val hit = if (block.stuck) stuck(file, e) else matches(block, e)
-				if (hit) Agenda.priority(e, file).let { p -> rows.add(AgendaRow(file, e, null, p, p)) }
+		if (block.stuck) {
+			for (file in files) collectStuck(file, rows)
+		} else {
+			for (file in files) {
+				for (e in file.entries) {
+					if (!e.inAgenda) continue
+					if (matches(block, e)) Agenda.priority(e, file).let { p -> rows.add(AgendaRow(file, e, null, p, p)) }
+				}
 			}
 		}
-		if (!block.byTag) return BlockRows(block, rows.sortedByDescending { it.urgency }.map { null to it })
+		if (!block.byTag) {
+			rows.sortWith(URGENCY_ORDER)
+			return BlockRows(block, rows.map { null to it })
+		}
 		// Precompute tag & effort once per row instead of inside the O(N log N) comparator.
-		val keyed = rows.map { row -> Triple(lastTag(row.entry), effortMinutes(row.entry) ?: Int.MAX_VALUE, row) }
-		val order = compareBy<Triple<String?, Int, AgendaRow>, String?>(nullsLast()) { it.first }
-			.thenByDescending { it.third.priority }
-			.thenBy { it.second }
-		return BlockRows(block, keyed.sortedWith(order).map { it.first to it.third })
+		val keyed = ArrayList<Triple<String?, Int, AgendaRow>>(rows.size)
+		for (row in rows) keyed.add(Triple(lastTag(row.entry), effortMinutes(row.entry) ?: Int.MAX_VALUE, row))
+		keyed.sortWith(BY_TAG_ORDER)
+		return BlockRows(block, keyed.map { it.first to it.third })
 	}
 
 	// The tags view & todo list match: an open state if [Block.allTodo], a state among [Block.states],
@@ -87,26 +94,50 @@ object Filters {
 	private fun matches(block: Block, e: Entry): Boolean =
 		(!block.allTodo || e.open) &&
 			(block.states.isEmpty() || e.state in block.states) &&
-			(block.tags.isEmpty() || e.allTags.any { it in block.tags }) &&
+			(block.tags.isEmpty() || hasAnyTag(e, block.tags)) &&
 			(block.categories.isEmpty() || e.category in block.categories)
 
-	private fun hasActive(doc: com.rearman.orgpalm.org.OrgDocument, h: Heading): Boolean {
-		if (ACTIVE_HEADING.containsMatchIn(doc.lines[h.start].text)) return true
-		for (child in h.children) if (hasActive(doc, child)) return true
-		return false
-	}
+	private fun hasTag(e: Entry, tag: String): Boolean = tag in e.tags || tag in e.inheritedTags
 
-	private fun stuck(file: OrgFile, e: Entry): Boolean {
-		if (PROJECT_TAG !in e.allTags || e.done) return false
-		val doc = file.document
-		val h = doc.headings.firstOrNull { it.start == e.anchor.lineIndex } ?: return false
-		return !hasActive(doc, h)
+	private fun hasAnyTag(e: Entry, tags: Set<String>): Boolean =
+		e.tags.any { it in tags } || e.inheritedTags.any { it in tags }
+
+	// Single O(N) pass over [file.entries] collecting stuck projects in document order.
+	private fun collectStuck(file: OrgFile, out: ArrayList<AgendaRow>) {
+		val entries = file.entries
+		val n = entries.size
+		if (n == 0) return
+		val openLevels = IntArray(n)
+		val openIdx = IntArray(n)
+		val isStuck = BooleanArray(n)
+		var top = 0
+		for (i in 0 until n) {
+			val e = entries[i]
+			val level = e.level
+			while (top > 0 && openLevels[top - 1] >= level) top--
+			if (e.state in ACTIVE) {
+				for (k in 0 until top) isStuck[openIdx[k]] = false
+				top = 0
+			} else if (e.inAgenda && !e.done && hasTag(e, PROJECT_TAG)) {
+				isStuck[i] = true
+				openLevels[top] = level
+				openIdx[top] = i
+				top++
+			}
+		}
+		for (i in 0 until n) {
+			if (isStuck[i]) {
+				val e = entries[i]
+				val p = Agenda.priority(e, file)
+				out.add(AgendaRow(file, e, null, p, p))
+			}
+		}
 	}
 
 	// The tag that org-cmp-tag compares: the last of the entry's tags, inherited ones first. Limit: Org
 	// compares tags w/ the locale's collation (org-string<); plain string order serves here, & a
 	// java.text.Collator is the upgrade.
-	private fun lastTag(e: Entry): String? = e.allTags.lastOrNull()
+	private fun lastTag(e: Entry): String? = e.tags.lastOrNull() ?: e.inheritedTags.lastOrNull()
 
 	// The Effort property in minutes, as org-duration-to-minutes reads "H:MM", a bare number of
 	// minutes, or a number & unit ("1h", "30min", "2d"); none sorts as high, as

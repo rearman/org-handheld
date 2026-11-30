@@ -54,4 +54,50 @@ class AlarmsTest {
 		assertEquals(2, alarms.size)
 		assertEquals(2, alarms.map { it.id }.toSet().size)
 	}
+
+	@Test
+	fun directTimedSourcesHandleMidnightRolloverRangesDelayAndArchived() {
+		val text = """
+			* Midnight miss
+			:PROPERTIES:
+			:APPT_WARNTIME: 15
+			:END:
+			<2026-11-24 Tue 00:05>
+			* Midnight hit
+			:PROPERTIES:
+			:APPT_WARNTIME: 15
+			:END:
+			<2026-11-24 Tue 00:10>
+			* Delayed sched
+			SCHEDULED: <2026-11-24 Tue 09:00 +1w -2d>
+			:PROPERTIES:
+			:APPT_WARNTIME: 10
+			:END:
+			* Same-day range
+			:PROPERTIES:
+			:APPT_WARNTIME: 5
+			:END:
+			<2026-11-24 Tue 14:00>--<2026-11-24 Tue 15:00>
+			* Multi-day range
+			:PROPERTIES:
+			:APPT_WARNTIME: 5
+			:END:
+			<2026-11-24 Tue 10:00>--<2026-11-25 Wed 11:00>
+			* Archived :ARCHIVE:
+			:PROPERTIES:
+			:APPT_WARNTIME: 5
+			:END:
+			<2026-11-24 Tue 12:00>
+		""".trimIndent() + "\n"
+		val file = OrgFile.parse("a.org", text, OrgSettings.STARTING)
+		val alarms = Alarms.next(listOf(file), LocalDateTime.of(2026, 11, 23, 23, 50))
+		assertEquals(
+			listOf(
+				"Midnight hit" to LocalDateTime.of(2026, 11, 23, 23, 55),
+				"Same-day range" to LocalDateTime.of(2026, 11, 24, 13, 55),
+				"Delayed sched" to LocalDateTime.of(2026, 12, 1, 8, 50),
+			),
+			alarms.map { it.title to it.at },
+		)
+	}
 }
