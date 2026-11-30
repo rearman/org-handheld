@@ -10,8 +10,9 @@
 	<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
 	<application
+		android:allowBackup="false"
 		android:label="org-palm"
-		android:theme="@android:style/Theme.Material.Light.NoActionBar">
+		android:theme="@style/Theme.OrgPalm">
 		<activity
 			android:name=".MainActivity"
 			android:exported="true">
