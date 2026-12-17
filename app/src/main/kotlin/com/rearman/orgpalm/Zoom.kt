@@ -75,9 +75,8 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToInt
 
-// The four zoom levels, from the closest to the widest.
+// The three zoom levels, from the closest to the widest.
 enum class Level(val label: String) {
-	AGENDA("Agenda"),
 	DAY("Day"),
 	WEEK("Week"),
 	MONTH("Month"),
@@ -89,7 +88,7 @@ private val WEEK_START = DayOfWeek.SUNDAY
 private fun weekOf(d: LocalDate): LocalDate = d.with(TemporalAdjusters.previousOrSame(WEEK_START))
 
 // The pinch that steps a level: a scale below PINCH_IN (fingers together) steps toward Month, one above
-// PINCH_OUT (fingers apart) toward Agenda, once per gesture.
+// PINCH_OUT (fingers apart) toward Day, once per gesture.
 private const val PINCH_IN = 0.75f
 private const val PINCH_OUT = 1.33f
 
@@ -140,7 +139,6 @@ fun DateBar(level: Level, focus: LocalDate, today: LocalDate, onFocus: (LocalDat
 
 // Whether the level at [focus] shows [today].
 private fun shows(level: Level, focus: LocalDate, today: LocalDate): Boolean = when (level) {
-	Level.AGENDA -> !today.isBefore(focus) && today.isBefore(focus.plusDays(Agenda.SPAN))
 	Level.DAY -> today == focus
 	Level.WEEK -> weekOf(today) == weekOf(focus)
 	Level.MONTH -> today.withDayOfMonth(1) == focus.withDayOfMonth(1)
@@ -203,12 +201,9 @@ fun Timeline(
 					val lv = currentLevel
 					if (lv.ordinal > 0) currentOnLevel(levels[lv.ordinal - 1])
 				},
-			).then(
-				if (level == Level.AGENDA) Modifier
-				else Modifier.swipe(
-					back = { currentOnFocus(step(currentLevel, currentFocus, -1)) },
-					ahead = { currentOnFocus(step(currentLevel, currentFocus, 1)) },
-				),
+			).swipe(
+				back = { currentOnFocus(step(currentLevel, currentFocus, -1)) },
+				ahead = { currentOnFocus(step(currentLevel, currentFocus, 1)) },
 			),
 		) {
 			AnimatedContent(
@@ -217,12 +212,6 @@ fun Timeline(
 				label = "zoomLevel",
 			) { targetLevel ->
 				when (targetLevel) {
-					Level.AGENDA -> {
-						val agenda by produceState(initialValue = Agenda(emptyList(), emptyList()), files, focus, today) {
-							value = withContext(Dispatchers.Default) { Agenda.of(files, focus, today) }
-						}
-						AgendaList(agenda, onOpen, onShow)
-					}
 					Level.DAY -> {
 						val days by produceState(initialValue = listOf(AgendaDay(focus, emptyList())), files, focus, today) {
 							value = withContext(Dispatchers.Default) { Agenda.days(files, focus, focus, today).withoutTodos() }
@@ -261,19 +250,16 @@ private fun emptyDays(from: LocalDate, to: LocalDate): List<AgendaDay> {
 	return out
 }
 
-// The days w/o their todo items (any entry w/ a TODO keyword, open or done), which the Agenda & the
-// saved filters alone show.
+// The days w/o their todo items (any entry w/ a TODO keyword, open or done), which the saved filters show.
 private fun List<AgendaDay>.withoutTodos(): List<AgendaDay> = map { day -> day.copy(rows = day.rows.filter { it.entry.state == null }) }
 
 private fun step(level: Level, d: LocalDate, sign: Long): LocalDate = when (level) {
-	Level.AGENDA -> d.plusDays(Agenda.SPAN * sign)
 	Level.DAY -> d.plusDays(sign)
 	Level.WEEK -> d.plusWeeks(sign)
 	Level.MONTH -> d.plusMonths(sign)
 }
 
 private fun title(level: Level, d: LocalDate): String = when (level) {
-	Level.AGENDA -> "${TITLE_SHORT.format(d)} to ${TITLE_SHORT.format(d.plusDays(Agenda.SPAN - 1))}"
 	Level.DAY -> TITLE_DAY.format(d)
 	Level.WEEK -> weekOf(d).let { "${TITLE_SHORT.format(it)} to ${TITLE_SHORT.format(it.plusDays(6))}, ${it.plusDays(6).year}" }
 	Level.MONTH -> TITLE_MONTH.format(d)
@@ -318,7 +304,7 @@ private fun Modifier.swipe(back: () -> Unit, ahead: () -> Unit): Modifier = poin
 }
 
 // The Day & Week grids: a band of untimed rows atop each day, w/o the early warnings of coming
-// deadlines, then one hour grid for all the days. Day's band holds rows as the Agenda's; Week's, the
+// deadlines, then one hour grid for all the days. Day's band holds rows as the filter views do; Week's, the
 // spans across their days & a list per day.
 @Composable
 private fun CalendarGrid(days: List<AgendaDay>, today: LocalDate, showDayNames: Boolean, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {

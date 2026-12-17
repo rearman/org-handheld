@@ -13,12 +13,12 @@ An Android front end for org-mode data. The phone shows calendars & a dynamic ag
 
 ### B. Agenda-first planner, the zoomable agenda (recommended)
 
-One home screen: a timeline that zooms through four levels, Agenda, Day, Week, & Month. A pinch steps the level: pinch in from Agenda to Day, Week, & Month, & spread out to return. In Day, Week, & Month, a swipe left steps to the next day, week, or month, & a swipe right to the previous one. The date in view stays centered across a change of level. A floating button opens a bottom-sheet form for a new record; a tap on a record opens the same sheet to edit it. A long press on a record opens the outline browser at its heading, opened to its body & children. In the outline browser, a heading's [+] opens one level, its body & its children, each closed; a [-] closes all below it. The back button or gesture returns to the view shown before (the settings page, a view of the menu, or a level), & on the first view it closes the app. A rotation keeps what is at the center of each view: the outline, the agenda, a saved filter, & the Day & Week grids.
+One home screen: a timeline that zooms through three levels, Day, Week, & Month. A pinch steps the level: pinch in from Day to Week & Month, & spread out to return. A swipe left steps to the next day, week, or month, & a swipe right to the previous one. The date in view stays centered across a change of level. A floating button opens a bottom-sheet form for a new record; a tap on a record opens the same sheet to edit it. A long press on a record opens the outline browser at its heading, opened to its body & children. In the outline browser, a heading's [+] opens one level, its body & its children, each closed; a [-] closes all below it. The back button or gesture returns to the view shown before (the settings page, a view of the menu, or a level), & on the first view it closes the app. A rotation keeps what is at the center of each view: the outline, a saved filter, & the Day & Week grids.
 
 ```
 ┌──────────────────────────────────┐
 │ ≡  Today            ⌕   ⋮        │
-│ (Agenda)(Day)(Week)(Month)        │
+│ (Day)(Week)(Month)                │
 ├──────────────────────────────────┤
 │ MON 23                            │
 │ ┃ 09:00 Compressor PM             │
@@ -35,8 +35,8 @@ One home screen: a timeline that zooms through four levels, Agenda, Day, Week, &
 └──────────────────────────────────┘
 ```
 
-* **Agenda**: a day-by-day list of events, scheduled & due tasks, & open tasks, as org's agenda shows them. **Saved filters** make it dynamic: each filter is a named set of TODO states, tags, categories, & a date span, like an entry in `org-agenda-custom-commands`. The overflow menu picks the filter, & its filter editor adds, changes, & removes filters & their blocks. The starting filters mirror the user's two agenda commands: GTD Dashboard (today's agenda, the `inbox` tag, NEXT, WAITING, & stuck projects per `org-stuck-projects`) & Contexts (NEXT entries grouped by tag).
-* **Day**: an hour grid of one day, w/ untimed records in a band at the top: those due on the day, & on today those past due. A deadline still to come, which the Agenda warns of ahead, stays out of the band. The band's rows look as the Agenda's do.
+* **Saved filters**: each filter is a named set of TODO states, tags, categories, & a date span, like an entry in `org-agenda-custom-commands`. The views menu picks a filter, & its filter editor adds, changes, & removes filters & their blocks. The starting filters mirror the user's two agenda commands: GTD Dashboard (today's agenda, the `inbox` tag, NEXT, WAITING, & stuck projects per `org-stuck-projects`) & Contexts (NEXT entries grouped by tag).
+* **Day**: an hour grid of one day, w/ untimed records in a band at the top: those due on the day, & on today those past due. A deadline still to come stays out of the band. The band's rows look as the filter views' do.
 * **Week**: seven day columns on one hour grid. Its band holds a bar for each date range of more than one day, across the days it covers, & below the bars a list per day of its other untimed records, each list scrolled on its own.
 * **Month**: a grid of weeks, each day's items in bubbles; a tap on a day zooms to Day. A date range of more than one day shows as a bar across its days in each week.
 * **Bottom sheet**: the one form for capture & edit, built from Material pickers. Its fields follow the entry (section 3): title, state, priority, start (`SCHEDULED`), due (`DEADLINE`), tags as chips, body, & the file & heading that hold it; an entry edited as an event adds date, time span, repeat, & alarm. A drag up expands the sheet to full height for a long body.

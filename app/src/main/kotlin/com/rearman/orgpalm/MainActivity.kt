@@ -93,7 +93,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.IdentityHashMap
 
 class MainActivity : ComponentActivity() {
@@ -157,7 +156,7 @@ private fun App(model: AppModel = viewModel()) {
 	val today by model.today.collectAsStateWithLifecycle()
 	val sheetDraft by model.sheetDraft.collectAsStateWithLifecycle()
 
-	var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Timeline(Level.AGENDA)) }
+	var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Timeline(Level.DAY)) }
 	val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Route>() }
 	var focus by rememberSaveable { mutableStateOf(LocalDate.now()) }
 	var reveal by remember { mutableStateOf<Place?>(null) }
@@ -212,7 +211,7 @@ private fun App(model: AppModel = viewModel()) {
 		val pool = if (r.builtIn) Filters.BUILT_IN else filters
 		pool.firstOrNull { it.name == r.name }
 	}
-	val effectiveRoute = if (route is Route.Filter && activeSaved == null) Route.Timeline(Level.AGENDA) else route
+	val effectiveRoute = if (route is Route.Filter && activeSaved == null) Route.Timeline(Level.DAY) else route
 	val forcedSettings = folders.isEmpty()
 	val settingsShown = forcedSettings || effectiveRoute == Route.Settings
 	val shownRoute = if (settingsShown) Route.Settings else effectiveRoute
@@ -313,7 +312,7 @@ private fun App(model: AppModel = viewModel()) {
 						onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
 					)
 					Route.EditFilters -> FilterEditor(model) {
-						if (backStack.isNotEmpty()) popBack() else route = Route.Timeline(Level.AGENDA)
+						if (backStack.isNotEmpty()) popBack() else route = Route.Timeline(Level.DAY)
 					}
 					Route.Outline -> OutlineTree(loaded, Modifier.fillMaxSize(), null, bodies = true, reveal = reveal) { item, e ->
 						model.openEdit(Place(item.uri, item.file, e))
@@ -330,37 +329,8 @@ private fun App(model: AppModel = viewModel()) {
 	sheetDraft?.let { EntrySheet(model, it) { model.closeSheet() } }
 }
 
-private val DAY = DateTimeFormatter.ofPattern("EEEE")
-private val DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 private val TIME = DateTimeFormatter.ofPattern("HH:mm")
 private val ListFabPadding = PaddingValues(bottom = 88.dp)
-
-@Composable
-fun AgendaList(agenda: Agenda, onOpen: (AgendaRow) -> Unit, onShow: (AgendaRow) -> Unit) {
-	LazyColumn(Modifier.fillMaxSize(), rememberCenteredListState(), contentPadding = ListFabPadding) {
-		for (day in agenda.days) {
-			val dayKey = day.date.toString()
-			item(key = "day:$dayKey", contentType = "header") {
-				Header("${DAY.format(day.date)}, ${DATE.format(day.date)}")
-			}
-			items(
-				day.rows.size,
-				key = { idx -> "day:$dayKey:${day.rows[idx].file.path}:${day.rows[idx].entry.anchor.lineIndex}:$idx" },
-				contentType = { "row" },
-			) { idx ->
-				AgendaLine(day.rows[idx], onOpen, onShow)
-			}
-		}
-		item(key = "todo", contentType = "header") { Header("All TODO entries") }
-		items(
-			agenda.todos.size,
-			key = { idx -> "todo:${agenda.todos[idx].file.path}:${agenda.todos[idx].entry.anchor.lineIndex}:$idx" },
-			contentType = { "row" },
-		) { idx ->
-			AgendaLine(agenda.todos[idx], onOpen, onShow)
-		}
-	}
-}
 
 @Composable
 private fun Header(text: String) {
@@ -523,13 +493,13 @@ private fun encodeRoute(r: Route): String = when (r) {
 }
 
 private fun decodeRoute(s: String): Route = when {
-	s.startsWith("T:") -> Route.Timeline(runCatching { Level.valueOf(s.removePrefix("T:")) }.getOrDefault(Level.AGENDA))
+	s.startsWith("T:") -> Route.Timeline(runCatching { Level.valueOf(s.removePrefix("T:")) }.getOrDefault(Level.DAY))
 	s == "O" -> Route.Outline
 	s.startsWith("B:") -> Route.Filter(s.removePrefix("B:"), builtIn = true)
 	s.startsWith("F:") -> Route.Filter(s.removePrefix("F:"), builtIn = false)
 	s == "E" -> Route.EditFilters
 	s == "S" -> Route.Settings
-	else -> Route.Timeline(Level.AGENDA)
+	else -> Route.Timeline(Level.DAY)
 }
 
 private val RouteSaver = Saver<Route, String>(
@@ -560,7 +530,7 @@ private fun ViewsMenu(current: Route, filters: List<SavedFilter>, onPick: (Route
 			Icon(painterResource(R.drawable.ic_expand_more), contentDescription = null, modifier = Modifier.size(18.dp))
 		}
 		DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-			DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(Route.Timeline(Level.AGENDA)); open = false })
+			DropdownMenuItem(text = { Text("Timeline") }, onClick = { onPick(Route.Timeline(Level.DAY)); open = false })
 			DropdownMenuItem(text = { Text("Outline") }, onClick = { onPick(Route.Outline); open = false })
 			HorizontalDivider()
 			for (f in Filters.BUILT_IN) {
