@@ -423,7 +423,7 @@ private fun StampRow(label: String, value: Timestamp?, locked: Boolean, onChange
 		return
 	}
 	Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-		Text(label, Modifier.width(80.dp), style = MaterialTheme.typography.bodyMedium)
+		Text(label, Modifier.width(96.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false)
 		DateButton(value?.date) { d -> onChange(value?.copy(date = d) ?: Timestamp(d)) }
 		if (value != null) {
 			TimeButton(value.start) { t -> onChange(value.copy(start = t, end = value.end.takeIf { t != null })) }
