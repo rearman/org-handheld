@@ -12,7 +12,9 @@
 	<application
 		android:allowBackup="false"
 		android:enableOnBackInvokedCallback="true"
+		android:icon="@drawable/ic_launcher"
 		android:label="org-handheld"
+		android:roundIcon="@drawable/ic_launcher"
 		android:theme="@style/Theme.OrgPalm">
 		<activity
 			android:name=".MainActivity"
