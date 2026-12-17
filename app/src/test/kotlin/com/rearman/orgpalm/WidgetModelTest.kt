@@ -4,6 +4,7 @@ import com.rearman.orgpalm.org.OrgFile
 import com.rearman.orgpalm.org.OrgSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,30 +29,37 @@ class WidgetModelTest {
 	}
 
 	@Test
-	fun dayItemsIncludeCalendarEventsAndExcludeTodos() {
+	fun dayUntimedAndHourRowsSpanMultiHourEventsAndExcludeTodos() {
 		val today = LocalDate.of(2026, 12, 17)
 		val text = """
-			* Standup
-			<2026-12-17 Thu 09:00-09:30>
+			* Workshop
+			<2026-12-17 Thu 09:00-11:00>
 			* All-day offsite
 			<2026-12-17 Thu>
 			* TODO Buy milk
 			SCHEDULED: <2026-12-17 Thu>
 		""".trimIndent() + "\n"
 		val file = OrgFile.parse("cal.org", text, OrgSettings.STARTING)
-		val items = WidgetModel.dayItems(listOf("content://cal" to file), today, today)
-		assertEquals(2, items.size)
-		assertEquals("Standup", items[0].title)
-		assertEquals("09:00–09:30", items[0].timeText)
-		assertTrue(items[0].timed)
-		assertEquals("content://cal", items[0].uri)
-		assertEquals("All-day offsite", items[1].title)
-		assertNull(items[1].timeText)
-		assertFalse(items[1].timed)
+		val files = listOf("content://cal" to file)
+
+		val untimed = WidgetModel.dayUntimed(files, today, today)
+		assertEquals(1, untimed.size)
+		assertEquals("All-day offsite", untimed[0].title)
+		assertNull(untimed[0].timeText)
+
+		val hours = WidgetModel.dayHourRows(files, today, today)
+		assertEquals(24, hours.size)
+		assertEquals("09:00", hours[9].label)
+		assertEquals(1, hours[9].slots.size)
+		assertTrue(hours[9].slots[0].isStart)
+		assertEquals("Workshop", hours[9].slots[0].entry.title)
+		assertEquals(1, hours[10].slots.size)
+		assertFalse(hours[10].slots[0].isStart)
+		assertTrue(hours[11].slots.isEmpty())
 	}
 
 	@Test
-	fun weekDaysSplitUntimedAndTimedAcrossSevenColumns() {
+	fun weekHourRowsPlaceEventsInMatchingDayColumns() {
 		val today = LocalDate.of(2026, 12, 17) // Thursday; week is Sun Dec 13 .. Sat Dec 19
 		val text = """
 			* Monday holiday
@@ -59,20 +67,33 @@ class WidgetModelTest {
 			* Monday sync
 			<2026-12-14 Mon 10:00>
 			* Thursday demo
-			<2026-12-17 Thu 14:00>
+			<2026-12-17 Thu 14:00-16:00>
 		""".trimIndent() + "\n"
 		val file = OrgFile.parse("cal.org", text, OrgSettings.STARTING)
-		val days = WidgetModel.weekDays(listOf("content://cal" to file), today, today)
+		val files = listOf("content://cal" to file)
+
+		val days = WidgetModel.weekDays(files, today, today)
 		assertEquals(7, days.size)
-		assertEquals(LocalDate.of(2026, 12, 13), days.first().date)
-		assertEquals(LocalDate.of(2026, 12, 19), days.last().date)
-		assertEquals(1, days.count { it.isToday })
-		assertEquals(today, days.single { it.isToday }.date)
-		val monday = days[1]
-		assertEquals(listOf("Monday holiday"), monday.untimed.map { it.title })
-		assertEquals(listOf("Monday sync"), monday.timed.map { it.title })
-		val thursday = days[4]
-		assertEquals(listOf("Thursday demo"), thursday.timed.map { it.title })
+		assertEquals(listOf("Monday holiday"), days[1].untimed.map { it.title })
+
+		val hours = WidgetModel.weekHourRows(files, today, today)
+		assertEquals(24, hours.size)
+		assertEquals("10:00", hours[10].label)
+		val monSlot = hours[10].cells[1].slot
+		assertNotNull(monSlot)
+		assertTrue(monSlot!!.isStart)
+		assertEquals("Monday sync", monSlot.entry.title)
+		assertNull(hours[10].cells[4].slot)
+
+		val thu14 = hours[14].cells[4].slot
+		val thu15 = hours[15].cells[4].slot
+		assertNotNull(thu14)
+		assertTrue(thu14!!.isStart)
+		assertEquals("Thursday demo", thu14.entry.title)
+		assertNotNull(thu15)
+		assertFalse(thu15!!.isStart)
+		assertNull(hours[16].cells[4].slot)
+		assertTrue(hours[14].cells[4].isToday)
 	}
 
 	@Test

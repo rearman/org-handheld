@@ -21,6 +21,31 @@ sealed interface WidgetListItem {
 	) : WidgetListItem
 }
 
+data class WidgetHourSlot(
+	val entry: WidgetListItem.EntryRow,
+	val isStart: Boolean,
+)
+
+data class WidgetDayHourRow(
+	val hour: Int,
+	val label: String,
+	val date: LocalDate,
+	val isToday: Boolean,
+	val slots: List<WidgetHourSlot>,
+)
+
+data class WidgetWeekHourCell(
+	val date: LocalDate,
+	val isToday: Boolean,
+	val slot: WidgetHourSlot?,
+)
+
+data class WidgetWeekHourRow(
+	val hour: Int,
+	val label: String,
+	val cells: List<WidgetWeekHourCell>,
+)
+
 data class WidgetWeekDay(
 	val date: LocalDate,
 	val label: String,
@@ -37,6 +62,9 @@ data class WidgetMonthCell(
 )
 
 object WidgetModel {
+	const val FIRST_HOUR = 7
+	val HOUR_LABELS: List<String> = List(24) { "%02d:00".format(it) }
+
 	private val WEEK_START = DayOfWeek.SUNDAY
 	private val TITLE_DAY = DateTimeFormatter.ofPattern("EEE, MMM d")
 	private val TITLE_SHORT = DateTimeFormatter.ofPattern("MMM d")
@@ -61,10 +89,31 @@ object WidgetModel {
 		Level.MONTH -> TITLE_MONTH.format(focus)
 	}
 
-	fun dayItems(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetListItem.EntryRow> {
+	fun dayUntimed(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetListItem.EntryRow> {
 		val uriByFile = uriMap(files)
 		val day = Agenda.days(files.map { it.second }, focus, focus, today).firstOrNull() ?: return emptyList()
-		return day.rows.filter(::isCalendarRow).map { row -> toEntryRow(row, focus, Level.DAY, uriByFile) }
+		return day.rows
+			.filter { isCalendarRow(it) && it.time == null }
+			.map { row -> toEntryRow(row, focus, Level.DAY, uriByFile) }
+	}
+
+	fun dayHourRows(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetDayHourRow> {
+		val uriByFile = uriMap(files)
+		val day = Agenda.days(files.map { it.second }, focus, focus, today).firstOrNull()
+		val buckets = Array(24) { ArrayList<WidgetHourSlot>() }
+		if (day != null) {
+			for (row in day.rows) {
+				if (!isCalendarRow(row) || row.time == null) continue
+				val entry = toEntryRow(row, focus, Level.DAY, uriByFile)
+				val startHour = row.time.hour
+				val endHour = ((CalendarLayout.minutesEnd(row) - 1) / 60).coerceIn(startHour, 23)
+				for (h in startHour..endHour) {
+					buckets[h].add(WidgetHourSlot(entry, isStart = h == startHour))
+				}
+			}
+		}
+		val isToday = focus == today
+		return List(24) { h -> WidgetDayHourRow(h, HOUR_LABELS[h], focus, isToday, buckets[h]) }
 	}
 
 	fun weekDays(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetWeekDay> {
@@ -86,6 +135,33 @@ object WidgetModel {
 				untimed = untimed,
 				timed = timed,
 			)
+		}
+	}
+
+	fun weekHourRows(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetWeekHourRow> {
+		val uriByFile = uriMap(files)
+		val start = weekOf(focus)
+		val days = Agenda.days(files.map { it.second }, start, start.plusDays(6), today)
+		val grid = Array(24) { arrayOfNulls<WidgetHourSlot>(7) }
+		days.forEachIndexed { dIdx, day ->
+			for (row in day.rows) {
+				if (!isCalendarRow(row) || row.time == null) continue
+				val entry = toEntryRow(row, day.date, Level.WEEK, uriByFile)
+				val startHour = row.time.hour
+				val endHour = ((CalendarLayout.minutesEnd(row) - 1) / 60).coerceIn(startHour, 23)
+				for (h in startHour..endHour) {
+					if (grid[h][dIdx] == null) {
+						grid[h][dIdx] = WidgetHourSlot(entry, isStart = h == startHour)
+					}
+				}
+			}
+		}
+		return List(24) { h ->
+			val cells = List(7) { dIdx ->
+				val d = days[dIdx].date
+				WidgetWeekHourCell(d, d == today, grid[h][dIdx])
+			}
+			WidgetWeekHourRow(h, HOUR_LABELS[h], cells)
 		}
 	}
 

@@ -78,6 +78,12 @@ object WidgetActions {
 		flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
 	}
 
+	fun openTimelineFillIn(level: Level, date: LocalDate): Intent = Intent().apply {
+		action = ACTION_OPEN_TIMELINE
+		putExtra(EXTRA_LEVEL, level.name)
+		putExtra(EXTRA_DATE, date.toString())
+	}
+
 	fun openEntryFillIn(item: WidgetListItem.EntryRow): Intent = Intent().apply {
 		action = ACTION_OPEN_ENTRY
 		putExtra(EXTRA_LEVEL, item.level.name)
@@ -119,10 +125,10 @@ private data class WidgetPalette(
 	val onSurfaceVariant: Int,
 	val outline: Int,
 	val bgRounded: Int,
-	val pillBg: Int,
-	val menuBg: Int,
-	val rowTimedBg: Int,
-	val rowUntimedBg: Int,
+	val segLeading: Int,
+	val segMiddle: Int,
+	val segTrailing: Int,
+	val segSelected: Int,
 	val todayPillBg: Int,
 	val barBg: Int,
 	val timedBlockBg: Int,
@@ -146,10 +152,10 @@ private data class WidgetPalette(
 					onSurfaceVariant = context.getColor(R.color.widget_on_surface_variant_dark),
 					outline = context.getColor(R.color.widget_outline_dark),
 					bgRounded = R.drawable.widget_bg_rounded_dark,
-					pillBg = R.drawable.widget_pill_bg_dark,
-					menuBg = R.drawable.widget_menu_bg_dark,
-					rowTimedBg = R.drawable.widget_row_timed_bg_dark,
-					rowUntimedBg = R.drawable.widget_row_untimed_bg_dark,
+					segLeading = R.drawable.widget_seg_leading_dark,
+					segMiddle = R.drawable.widget_seg_middle_dark,
+					segTrailing = R.drawable.widget_seg_trailing_dark,
+					segSelected = R.drawable.widget_seg_selected_dark,
 					todayPillBg = R.drawable.widget_today_pill_bg_dark,
 					barBg = R.drawable.widget_bar_bg_dark,
 					timedBlockBg = R.drawable.widget_timed_block_bg_dark,
@@ -165,10 +171,10 @@ private data class WidgetPalette(
 					onSurfaceVariant = context.getColor(R.color.widget_on_surface_variant_light),
 					outline = context.getColor(R.color.widget_outline_light),
 					bgRounded = R.drawable.widget_bg_rounded_light,
-					pillBg = R.drawable.widget_pill_bg_light,
-					menuBg = R.drawable.widget_menu_bg_light,
-					rowTimedBg = R.drawable.widget_row_timed_bg_light,
-					rowUntimedBg = R.drawable.widget_row_untimed_bg_light,
+					segLeading = R.drawable.widget_seg_leading_light,
+					segMiddle = R.drawable.widget_seg_middle_light,
+					segTrailing = R.drawable.widget_seg_trailing_light,
+					segSelected = R.drawable.widget_seg_selected_light,
 					todayPillBg = R.drawable.widget_today_pill_bg_light,
 					barBg = R.drawable.widget_bar_bg_light,
 					timedBlockBg = R.drawable.widget_timed_block_bg_light,
@@ -182,9 +188,7 @@ object Widgets {
 	private const val PREFS = "widgets"
 	private const val KEY_MODE = "mode_"
 	private const val KEY_OFFSET = "offset_"
-	private const val KEY_MENU = "menu_"
 
-	internal const val ACTION_TOGGLE_MENU = "com.rearman.orgpalm.widget.TOGGLE_MENU"
 	internal const val ACTION_SET_MODE = "com.rearman.orgpalm.widget.SET_MODE"
 	internal const val ACTION_STEP = "com.rearman.orgpalm.widget.STEP"
 	internal const val EXTRA_DELTA = "delta"
@@ -210,15 +214,6 @@ object Widgets {
 		R.id.widget_week_col_4,
 		R.id.widget_week_col_5,
 		R.id.widget_week_col_6,
-	)
-
-	private val WEEK_VDIV_IDS = intArrayOf(
-		R.id.widget_week_vdiv_0,
-		R.id.widget_week_vdiv_1,
-		R.id.widget_week_vdiv_2,
-		R.id.widget_week_vdiv_3,
-		R.id.widget_week_vdiv_4,
-		R.id.widget_week_vdiv_5,
 	)
 
 	private val MONTH_DOW_IDS = intArrayOf(
@@ -267,7 +262,6 @@ object Widgets {
 		context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
 			.putString(KEY_MODE + appWidgetId, level.name)
 			.putInt(KEY_OFFSET + appWidgetId, 0)
-			.putBoolean(KEY_MENU + appWidgetId, false)
 			.commit()
 	}
 
@@ -279,17 +273,7 @@ object Widgets {
 		val next = prefs.getInt(KEY_OFFSET + appWidgetId, 0) + delta
 		prefs.edit()
 			.putInt(KEY_OFFSET + appWidgetId, next)
-			.putBoolean(KEY_MENU + appWidgetId, false)
 			.commit()
-	}
-
-	fun isMenuOpen(context: Context, appWidgetId: Int): Boolean =
-		context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MENU + appWidgetId, false)
-
-	fun toggleMenu(context: Context, appWidgetId: Int) {
-		val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-		val open = prefs.getBoolean(KEY_MENU + appWidgetId, false)
-		prefs.edit().putBoolean(KEY_MENU + appWidgetId, !open).commit()
 	}
 
 	fun clear(context: Context, appWidgetIds: IntArray) {
@@ -297,7 +281,6 @@ object Widgets {
 		for (id in appWidgetIds) {
 			editor.remove(KEY_MODE + id)
 			editor.remove(KEY_OFFSET + id)
-			editor.remove(KEY_MENU + id)
 		}
 		editor.apply()
 	}
@@ -324,7 +307,7 @@ object Widgets {
 		if (ids.isEmpty()) return
 		if (forceDisk) loadFiles(context, forceDisk = true)
 		for (id in ids) {
-			updateTimeline(context, manager, id, forceDisk = false, notifyList = true)
+			updateTimeline(context, manager, id, forceDisk = false, notifyList = true, scrollToStart = false)
 		}
 	}
 
@@ -379,10 +362,10 @@ object Widgets {
 		appWidgetId: Int,
 		forceDisk: Boolean,
 		notifyList: Boolean,
+		scrollToStart: Boolean,
 	) {
 		val level = getLevel(context, appWidgetId)
 		val offset = getOffset(context, appWidgetId)
-		val menuOpen = isMenuOpen(context, appWidgetId)
 		val today = LocalDate.now()
 		val focus = WidgetModel.focusDate(level, today, offset)
 		val palette = WidgetPalette.of(context)
@@ -393,12 +376,6 @@ object Widgets {
 		rv.setTextColor(R.id.widget_title, palette.onSurface)
 		rv.setInt(R.id.widget_prev, "setColorFilter", palette.onSurface)
 		rv.setInt(R.id.widget_next, "setColorFilter", palette.onSurface)
-		rv.setInt(R.id.widget_mode_button, "setBackgroundResource", palette.pillBg)
-		rv.setTextViewText(R.id.widget_mode_label, level.label)
-		rv.setTextColor(R.id.widget_mode_label, palette.onSurface)
-		rv.setInt(R.id.widget_mode_chevron, "setColorFilter", palette.onSurface)
-		rv.setInt(R.id.widget_dropdown_menu, "setBackgroundResource", palette.menuBg)
-		rv.setTextColor(R.id.widget_empty, palette.onSurfaceVariant)
 
 		val titlePi = PendingIntent.getActivity(
 			context,
@@ -407,76 +384,67 @@ object Widgets {
 			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
 		)
 		rv.setOnClickPendingIntent(R.id.widget_title, titlePi)
-
 		rv.setOnClickPendingIntent(R.id.widget_prev, stepPendingIntent(context, appWidgetId, -1))
 		rv.setOnClickPendingIntent(R.id.widget_next, stepPendingIntent(context, appWidgetId, 1))
-		rv.setOnClickPendingIntent(R.id.widget_mode_button, toggleMenuPendingIntent(context, appWidgetId))
 
-		rv.setViewVisibility(R.id.widget_dropdown_menu, if (menuOpen) View.VISIBLE else View.GONE)
-		bindOption(context, rv, appWidgetId, R.id.widget_option_day, Level.DAY, level == Level.DAY, palette)
-		bindOption(context, rv, appWidgetId, R.id.widget_option_week, Level.WEEK, level == Level.WEEK, palette)
-		bindOption(context, rv, appWidgetId, R.id.widget_option_month, Level.MONTH, level == Level.MONTH, palette)
+		bindOption(context, rv, appWidgetId, R.id.widget_option_day, Level.DAY, level == Level.DAY, palette.segLeading, palette)
+		bindOption(context, rv, appWidgetId, R.id.widget_option_week, Level.WEEK, level == Level.WEEK, palette.segMiddle, palette)
+		bindOption(context, rv, appWidgetId, R.id.widget_option_month, Level.MONTH, level == Level.MONTH, palette.segTrailing, palette)
 
 		val options = manager.getAppWidgetOptions(appWidgetId)
 		val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)
+		val files = loadFiles(context, forceDisk)
 
-		when (level) {
-			Level.DAY -> {
-				rv.setViewVisibility(R.id.widget_week_grid, View.GONE)
-				rv.setViewVisibility(R.id.widget_month_grid, View.GONE)
-				rv.setViewVisibility(R.id.widget_list, View.VISIBLE)
-				rv.setEmptyView(R.id.widget_list, R.id.widget_empty)
-				rv.setOnClickPendingIntent(R.id.widget_empty, titlePi)
-
-				val serviceIntent = Intent(context, TimelineWidgetService::class.java).apply {
-					putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-					data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-				}
-				@Suppress("DEPRECATION")
-				rv.setRemoteAdapter(R.id.widget_list, serviceIntent)
-
-				val templateIntent = Intent(context, MainActivity::class.java).apply {
-					flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-				}
-				val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-				val templatePi = PendingIntent.getActivity(
-					context,
-					appWidgetId * 1000 + 2,
-					templateIntent,
-					PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
-				)
-				rv.setPendingIntentTemplate(R.id.widget_list, templatePi)
-				manager.updateAppWidget(appWidgetId, rv)
-				if (notifyList) {
-					if (forceDisk) loadFiles(context, forceDisk = true)
-					manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_list)
-				}
+		if (level == Level.MONTH) {
+			rv.setViewVisibility(R.id.widget_calendar_view, View.GONE)
+			rv.setViewVisibility(R.id.widget_month_grid, View.VISIBLE)
+			val weeks = WidgetModel.monthWeeks(files, focus, today)
+			val barSlots = when {
+				minH < 170 -> 1
+				minH < 240 -> 2
+				else -> 3
 			}
-			Level.WEEK -> {
-				rv.setViewVisibility(R.id.widget_list, View.GONE)
-				rv.setViewVisibility(R.id.widget_empty, View.GONE)
-				rv.setViewVisibility(R.id.widget_month_grid, View.GONE)
-				rv.setViewVisibility(R.id.widget_week_grid, View.VISIBLE)
-				val files = loadFiles(context, forceDisk)
-				val days = WidgetModel.weekDays(files, focus, today)
-				val maxEvents = ((minH - 72) / 28).coerceIn(2, 10)
-				bindWeekGrid(context, rv, appWidgetId, days, maxEvents, palette)
-				manager.updateAppWidget(appWidgetId, rv)
+			bindMonthGrid(context, rv, appWidgetId, weeks, barSlots, palette)
+			manager.updateAppWidget(appWidgetId, rv)
+		} else {
+			rv.setViewVisibility(R.id.widget_month_grid, View.GONE)
+			rv.setViewVisibility(R.id.widget_calendar_view, View.VISIBLE)
+			rv.setInt(R.id.widget_cal_divider, "setBackgroundColor", palette.outline)
+
+			if (level == Level.DAY) {
+				rv.setViewVisibility(R.id.widget_week_headers, View.GONE)
+				rv.setViewVisibility(R.id.widget_week_untimed, View.GONE)
+				bindDayUntimed(context, rv, appWidgetId, WidgetModel.dayUntimed(files, focus, today), titlePi, palette)
+			} else {
+				rv.setViewVisibility(R.id.widget_day_untimed, View.GONE)
+				rv.setViewVisibility(R.id.widget_week_headers, View.VISIBLE)
+				bindWeekBand(context, rv, appWidgetId, WidgetModel.weekDays(files, focus, today), palette)
 			}
-			Level.MONTH -> {
-				rv.setViewVisibility(R.id.widget_list, View.GONE)
-				rv.setViewVisibility(R.id.widget_empty, View.GONE)
-				rv.setViewVisibility(R.id.widget_week_grid, View.GONE)
-				rv.setViewVisibility(R.id.widget_month_grid, View.VISIBLE)
-				val files = loadFiles(context, forceDisk)
-				val weeks = WidgetModel.monthWeeks(files, focus, today)
-				val barSlots = when {
-					minH < 170 -> 1
-					minH < 240 -> 2
-					else -> 3
-				}
-				bindMonthGrid(context, rv, appWidgetId, weeks, barSlots, palette)
-				manager.updateAppWidget(appWidgetId, rv)
+
+			val serviceIntent = Intent(context, TimelineWidgetService::class.java).apply {
+				putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+				data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+			}
+			@Suppress("DEPRECATION")
+			rv.setRemoteAdapter(R.id.widget_list, serviceIntent)
+
+			val templateIntent = Intent(context, MainActivity::class.java).apply {
+				flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+			}
+			val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+			val templatePi = PendingIntent.getActivity(
+				context,
+				appWidgetId * 1000 + 2,
+				templateIntent,
+				PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
+			)
+			rv.setPendingIntentTemplate(R.id.widget_list, templatePi)
+			if (scrollToStart) {
+				rv.setScrollPosition(R.id.widget_list, WidgetModel.FIRST_HOUR)
+			}
+			manager.updateAppWidget(appWidgetId, rv)
+			if (notifyList) {
+				manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_list)
 			}
 		}
 	}
@@ -488,11 +456,12 @@ object Widgets {
 		viewId: Int,
 		option: Level,
 		selected: Boolean,
+		unselectedBg: Int,
 		palette: WidgetPalette,
 	) {
-		rv.setTextViewText(viewId, if (selected) "✓ ${option.label}" else option.label)
-		rv.setInt(viewId, "setBackgroundResource", if (selected) palette.rowTimedBg else 0)
-		rv.setTextColor(viewId, if (selected) palette.onPrimaryContainer else palette.onSurface)
+		rv.setTextViewText(viewId, option.label)
+		rv.setInt(viewId, "setBackgroundResource", if (selected) palette.segSelected else unselectedBg)
+		rv.setTextColor(viewId, if (selected) palette.onPrimary else palette.onSurface)
 		val intent = Intent(context, TimelineWidgetProvider::class.java).apply {
 			action = ACTION_SET_MODE
 			data = Uri.parse("orgpalm://widget/$appWidgetId/mode/${option.name}")
@@ -508,18 +477,59 @@ object Widgets {
 		rv.setOnClickPendingIntent(viewId, pi)
 	}
 
-	private fun bindWeekGrid(
+	private fun bindDayUntimed(
+		context: Context,
+		rv: RemoteViews,
+		appWidgetId: Int,
+		untimed: List<WidgetListItem.EntryRow>,
+		dayPi: PendingIntent,
+		palette: WidgetPalette,
+	) {
+		rv.removeAllViews(R.id.widget_day_untimed)
+		if (untimed.isEmpty()) {
+			rv.setViewVisibility(R.id.widget_day_untimed, View.GONE)
+			return
+		}
+		rv.setViewVisibility(R.id.widget_day_untimed, View.VISIBLE)
+		val maxShown = 3
+		val shown = if (untimed.size > maxShown) maxShown - 1 else untimed.size
+		for (i in 0 until shown) {
+			val item = untimed[i]
+			val pill = RemoteViews(context.packageName, R.layout.widget_week_event)
+			pill.setTextViewText(R.id.widget_week_event_text, item.title)
+			pill.setInt(R.id.widget_week_event_text, "setBackgroundResource", palette.barBg)
+			pill.setTextColor(R.id.widget_week_event_text, palette.onSecondaryContainer)
+			val pi = PendingIntent.getActivity(
+				context,
+				appWidgetId * 1000 + 100 + i,
+				WidgetActions.openEntryIntent(context, item),
+				PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+			)
+			pill.setOnClickPendingIntent(R.id.widget_week_event_text, pi)
+			rv.addView(R.id.widget_day_untimed, pill)
+		}
+		val hidden = untimed.size - shown
+		if (hidden > 0) {
+			val more = RemoteViews(context.packageName, R.layout.widget_week_event)
+			more.setTextViewText(R.id.widget_week_event_text, "+$hidden")
+			more.setInt(R.id.widget_week_event_text, "setBackgroundResource", 0)
+			more.setTextColor(R.id.widget_week_event_text, palette.onSurfaceVariant)
+			more.setOnClickPendingIntent(R.id.widget_week_event_text, dayPi)
+			rv.addView(R.id.widget_day_untimed, more)
+		}
+	}
+
+	private fun bindWeekBand(
 		context: Context,
 		rv: RemoteViews,
 		appWidgetId: Int,
 		days: List<WidgetWeekDay>,
-		maxEvents: Int,
 		palette: WidgetPalette,
 	) {
-		rv.setInt(R.id.widget_week_divider, "setBackgroundColor", palette.outline)
-		for (vdivId in WEEK_VDIV_IDS) rv.setInt(vdivId, "setBackgroundColor", palette.outline)
-		var eventSlot = 0
-		for (i in WEEK_COL_IDS.indices) {
+		val anyUntimed = days.any { it.untimed.isNotEmpty() }
+		rv.setViewVisibility(R.id.widget_week_untimed, if (anyUntimed) View.VISIBLE else View.GONE)
+		var slot = 0
+		for (i in WEEK_HDR_IDS.indices) {
 			val hdrId = WEEK_HDR_IDS[i]
 			val colId = WEEK_COL_IDS[i]
 			rv.removeAllViews(colId)
@@ -535,43 +545,36 @@ object Widgets {
 				PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
 			)
 			rv.setOnClickPendingIntent(hdrId, dayPi)
-			rv.setOnClickPendingIntent(colId, dayPi)
-			rv.setInt(colId, "setBackgroundColor", if (day.isToday) palette.surfaceHigh else Color.TRANSPARENT)
 
-			val all = day.untimed + day.timed
-			val shownCount = if (all.size > maxEvents) maxOf(0, maxEvents - 1) else all.size
-			for (j in 0 until shownCount) {
-				val item = all[j]
-				val evRv = RemoteViews(context.packageName, R.layout.widget_week_event)
-				val label = if (item.timeText != null) "${item.timeText.substringBefore('–')} ${item.title}" else item.title
-				evRv.setTextViewText(R.id.widget_week_event_text, label)
-				evRv.setInt(
-					R.id.widget_week_event_text,
-					"setBackgroundResource",
-					if (item.timed) palette.timedBlockBg else palette.barBg,
-				)
-				evRv.setTextColor(
-					R.id.widget_week_event_text,
-					if (item.timed) palette.onPrimaryContainer else palette.onSecondaryContainer,
-				)
-				val entryPi = PendingIntent.getActivity(
-					context,
-					appWidgetId * 1000 + 100 + eventSlot,
-					WidgetActions.openEntryIntent(context, item),
-					PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-				)
-				evRv.setOnClickPendingIntent(R.id.widget_week_event_text, entryPi)
-				rv.addView(colId, evRv)
-				eventSlot++
-			}
-			val hidden = all.size - shownCount
-			if (hidden > 0) {
-				val moreRv = RemoteViews(context.packageName, R.layout.widget_week_event)
-				moreRv.setTextViewText(R.id.widget_week_event_text, "+$hidden")
-				moreRv.setInt(R.id.widget_week_event_text, "setBackgroundResource", 0)
-				moreRv.setTextColor(R.id.widget_week_event_text, palette.onSurfaceVariant)
-				moreRv.setOnClickPendingIntent(R.id.widget_week_event_text, dayPi)
-				rv.addView(colId, moreRv)
+			if (anyUntimed) {
+				rv.setInt(colId, "setBackgroundColor", if (day.isToday) palette.surfaceHigh else Color.TRANSPARENT)
+				val maxShown = 2
+				val shown = if (day.untimed.size > maxShown) maxShown - 1 else day.untimed.size
+				for (j in 0 until shown) {
+					val item = day.untimed[j]
+					val pill = RemoteViews(context.packageName, R.layout.widget_week_event)
+					pill.setTextViewText(R.id.widget_week_event_text, item.title)
+					pill.setInt(R.id.widget_week_event_text, "setBackgroundResource", palette.barBg)
+					pill.setTextColor(R.id.widget_week_event_text, palette.onSecondaryContainer)
+					val pi = PendingIntent.getActivity(
+						context,
+						appWidgetId * 1000 + 100 + slot,
+						WidgetActions.openEntryIntent(context, item),
+						PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+					)
+					pill.setOnClickPendingIntent(R.id.widget_week_event_text, pi)
+					rv.addView(colId, pill)
+					slot++
+				}
+				val hidden = day.untimed.size - shown
+				if (hidden > 0) {
+					val more = RemoteViews(context.packageName, R.layout.widget_week_event)
+					more.setTextViewText(R.id.widget_week_event_text, "+$hidden")
+					more.setInt(R.id.widget_week_event_text, "setBackgroundResource", 0)
+					more.setTextColor(R.id.widget_week_event_text, palette.onSurfaceVariant)
+					more.setOnClickPendingIntent(R.id.widget_week_event_text, dayPi)
+					rv.addView(colId, more)
+				}
 			}
 		}
 	}
@@ -653,20 +656,6 @@ object Widgets {
 		}
 	}
 
-	private fun toggleMenuPendingIntent(context: Context, appWidgetId: Int): PendingIntent {
-		val intent = Intent(context, TimelineWidgetProvider::class.java).apply {
-			action = ACTION_TOGGLE_MENU
-			data = Uri.parse("orgpalm://widget/$appWidgetId/menu")
-			putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-		}
-		return PendingIntent.getBroadcast(
-			context,
-			appWidgetId * 1000 + 3,
-			intent,
-			PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-		)
-	}
-
 	private fun stepPendingIntent(context: Context, appWidgetId: Int, delta: Int): PendingIntent {
 		val intent = Intent(context, TimelineWidgetProvider::class.java).apply {
 			action = ACTION_STEP
@@ -711,14 +700,14 @@ class CaptureShortcutActivity : ComponentActivity() {
 	}
 }
 
-// Resizable Day / Week / Month widget with a persisted view selector dropdown.
+// Resizable Day / Week / Month widget with persisted view selector buttons.
 class TimelineWidgetProvider : AppWidgetProvider() {
 	override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
 		val appContext = context.applicationContext
 		Widgets.runAsync(this) {
 			Widgets.loadFiles(appContext, forceDisk = true)
 			for (id in appWidgetIds) {
-				Widgets.updateTimeline(appContext, appWidgetManager, id, forceDisk = false, notifyList = true)
+				Widgets.updateTimeline(appContext, appWidgetManager, id, forceDisk = false, notifyList = true, scrollToStart = true)
 			}
 		}
 	}
@@ -731,7 +720,7 @@ class TimelineWidgetProvider : AppWidgetProvider() {
 	) {
 		val appContext = context.applicationContext
 		Widgets.runAsync(this) {
-			Widgets.updateTimeline(appContext, appWidgetManager, appWidgetId, forceDisk = false, notifyList = false)
+			Widgets.updateTimeline(appContext, appWidgetManager, appWidgetId, forceDisk = false, notifyList = false, scrollToStart = false)
 		}
 	}
 
@@ -746,17 +735,11 @@ class TimelineWidgetProvider : AppWidgetProvider() {
 		val appContext = context.applicationContext
 		val manager = AppWidgetManager.getInstance(appContext)
 		when (intent.action) {
-			Widgets.ACTION_TOGGLE_MENU -> {
-				Widgets.toggleMenu(appContext, appWidgetId)
-				Widgets.runAsync(this) {
-					Widgets.updateTimeline(appContext, manager, appWidgetId, forceDisk = false, notifyList = false)
-				}
-			}
 			Widgets.ACTION_SET_MODE -> {
 				val level = WidgetModel.parseLevel(intent.getStringExtra(WidgetActions.EXTRA_LEVEL))
 				Widgets.setLevel(appContext, appWidgetId, level)
 				Widgets.runAsync(this) {
-					Widgets.updateTimeline(appContext, manager, appWidgetId, forceDisk = false, notifyList = true)
+					Widgets.updateTimeline(appContext, manager, appWidgetId, forceDisk = false, notifyList = true, scrollToStart = true)
 				}
 			}
 			Widgets.ACTION_STEP -> {
@@ -764,7 +747,7 @@ class TimelineWidgetProvider : AppWidgetProvider() {
 				if (delta != 0) {
 					Widgets.stepOffset(appContext, appWidgetId, delta)
 					Widgets.runAsync(this) {
-						Widgets.updateTimeline(appContext, manager, appWidgetId, forceDisk = false, notifyList = true)
+						Widgets.updateTimeline(appContext, manager, appWidgetId, forceDisk = false, notifyList = true, scrollToStart = false)
 					}
 				}
 			}
@@ -783,54 +766,140 @@ private class TimelineRemoteViewsFactory(
 	private val context: Context,
 	private val appWidgetId: Int,
 ) : RemoteViewsService.RemoteViewsFactory {
-	private var items: List<WidgetListItem.EntryRow> = emptyList()
+	private var level: Level = Level.DAY
+	private var dayRows: List<WidgetDayHourRow> = emptyList()
+	private var weekRows: List<WidgetWeekHourRow> = emptyList()
 	private var palette: WidgetPalette? = null
+
+	private val dayEvIds = intArrayOf(R.id.widget_day_ev_0, R.id.widget_day_ev_1)
+	private val weekVdivIds = intArrayOf(
+		R.id.widget_wh_vdiv_0,
+		R.id.widget_wh_vdiv_1,
+		R.id.widget_wh_vdiv_2,
+		R.id.widget_wh_vdiv_3,
+		R.id.widget_wh_vdiv_4,
+		R.id.widget_wh_vdiv_5,
+		R.id.widget_wh_vdiv_6,
+	)
+	private val weekCellIds = intArrayOf(
+		R.id.widget_wh_cell_0,
+		R.id.widget_wh_cell_1,
+		R.id.widget_wh_cell_2,
+		R.id.widget_wh_cell_3,
+		R.id.widget_wh_cell_4,
+		R.id.widget_wh_cell_5,
+		R.id.widget_wh_cell_6,
+	)
+	private val weekEvIds = intArrayOf(
+		R.id.widget_wh_ev_0,
+		R.id.widget_wh_ev_1,
+		R.id.widget_wh_ev_2,
+		R.id.widget_wh_ev_3,
+		R.id.widget_wh_ev_4,
+		R.id.widget_wh_ev_5,
+		R.id.widget_wh_ev_6,
+	)
 
 	override fun onCreate() {}
 
 	override fun onDataSetChanged() {
 		val token = Binder.clearCallingIdentity()
 		try {
-			val level = Widgets.getLevel(context, appWidgetId)
+			level = Widgets.getLevel(context, appWidgetId)
 			val offset = Widgets.getOffset(context, appWidgetId)
 			val today = LocalDate.now()
 			val focus = WidgetModel.focusDate(level, today, offset)
 			palette = runBlocking(Dispatchers.IO) { WidgetPalette.of(context) }
 			val files = runBlocking(Dispatchers.IO) { Widgets.loadFiles(context, forceDisk = false) }
-			items = if (level == Level.DAY) WidgetModel.dayItems(files, focus, today) else emptyList()
+			when (level) {
+				Level.DAY -> {
+					dayRows = WidgetModel.dayHourRows(files, focus, today)
+					weekRows = emptyList()
+				}
+				Level.WEEK -> {
+					dayRows = emptyList()
+					weekRows = WidgetModel.weekHourRows(files, focus, today)
+				}
+				Level.MONTH -> {
+					dayRows = emptyList()
+					weekRows = emptyList()
+				}
+			}
 		} finally {
 			Binder.restoreCallingIdentity(token)
 		}
 	}
 
 	override fun onDestroy() {
-		items = emptyList()
+		dayRows = emptyList()
+		weekRows = emptyList()
 	}
 
-	override fun getCount(): Int = items.size
+	override fun getCount(): Int = when (level) {
+		Level.DAY -> dayRows.size
+		Level.WEEK -> weekRows.size
+		Level.MONTH -> 0
+	}
 
 	override fun getViewAt(position: Int): RemoteViews {
-		val item = items.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_entry_row)
 		val p = palette ?: runBlocking(Dispatchers.IO) { WidgetPalette.of(context) }
-		return RemoteViews(context.packageName, R.layout.widget_entry_row).apply {
-			setInt(R.id.widget_row_root, "setBackgroundResource", if (item.timed) p.rowTimedBg else p.rowUntimedBg)
-			val ink = if (item.timed) p.onPrimaryContainer else p.onSecondaryContainer
-			if (item.timeText != null) {
-				setViewVisibility(R.id.widget_entry_time, View.VISIBLE)
-				setTextViewText(R.id.widget_entry_time, item.timeText)
-				setTextColor(R.id.widget_entry_time, ink)
-			} else {
-				setViewVisibility(R.id.widget_entry_time, View.GONE)
+		return if (level == Level.WEEK) {
+			val row = weekRows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_week_hour_row)
+			RemoteViews(context.packageName, R.layout.widget_week_hour_row).apply {
+				setTextViewText(R.id.widget_hour_label, row.label)
+				setTextColor(R.id.widget_hour_label, p.onSurfaceVariant)
+				setInt(R.id.widget_hour_hline, "setBackgroundColor", p.outline)
+				for (d in 0 until 7) {
+					setInt(weekVdivIds[d], "setBackgroundColor", p.outline)
+					val cell = row.cells[d]
+					setInt(weekCellIds[d], "setBackgroundColor", if (cell.isToday) p.surfaceHigh else Color.TRANSPARENT)
+					setOnClickFillInIntent(weekCellIds[d], WidgetActions.openTimelineFillIn(Level.DAY, cell.date))
+					val slot = cell.slot
+					if (slot != null) {
+						setViewVisibility(weekEvIds[d], View.VISIBLE)
+						setTextViewText(weekEvIds[d], if (slot.isStart) slot.entry.title else "")
+						setInt(weekEvIds[d], "setBackgroundResource", p.timedBlockBg)
+						setTextColor(weekEvIds[d], p.onPrimaryContainer)
+						setOnClickFillInIntent(weekEvIds[d], WidgetActions.openEntryFillIn(slot.entry))
+					} else {
+						setViewVisibility(weekEvIds[d], View.GONE)
+					}
+				}
 			}
-			setTextViewText(R.id.widget_entry_title, item.title)
-			setTextColor(R.id.widget_entry_title, ink)
-			setOnClickFillInIntent(R.id.widget_row_root, WidgetActions.openEntryFillIn(item))
+		} else {
+			val row = dayRows.getOrNull(position) ?: return RemoteViews(context.packageName, R.layout.widget_day_hour_row)
+			RemoteViews(context.packageName, R.layout.widget_day_hour_row).apply {
+				setTextViewText(R.id.widget_hour_label, row.label)
+				setTextColor(R.id.widget_hour_label, p.onSurfaceVariant)
+				setInt(R.id.widget_hour_hline, "setBackgroundColor", p.outline)
+				setInt(R.id.widget_hour_vdiv, "setBackgroundColor", p.outline)
+				setInt(R.id.widget_day_slot_container, "setBackgroundColor", if (row.isToday) p.surfaceHigh else Color.TRANSPARENT)
+				setOnClickFillInIntent(R.id.widget_day_slot_container, WidgetActions.openTimelineFillIn(Level.DAY, row.date))
+				for (i in dayEvIds.indices) {
+					val slot = row.slots.getOrNull(i)
+					if (slot != null) {
+						setViewVisibility(dayEvIds[i], View.VISIBLE)
+						val text = if (slot.isStart) {
+							val t = slot.entry.timeText
+							if (t != null) "$t ${slot.entry.title}" else slot.entry.title
+						} else {
+							""
+						}
+						setTextViewText(dayEvIds[i], text)
+						setInt(dayEvIds[i], "setBackgroundResource", p.timedBlockBg)
+						setTextColor(dayEvIds[i], p.onPrimaryContainer)
+						setOnClickFillInIntent(dayEvIds[i], WidgetActions.openEntryFillIn(slot.entry))
+					} else {
+						setViewVisibility(dayEvIds[i], View.GONE)
+					}
+				}
+			}
 		}
 	}
 
 	override fun getLoadingView(): RemoteViews? = null
 
-	override fun getViewTypeCount(): Int = 1
+	override fun getViewTypeCount(): Int = 2
 
 	override fun getItemId(position: Int): Long = position.toLong()
 
