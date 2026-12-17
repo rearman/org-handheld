@@ -51,28 +51,32 @@ class WidgetModelTest {
 	}
 
 	@Test
-	fun weekItemsIncludeAllSevenDayHeadersAndEntries() {
+	fun weekDaysSplitUntimedAndTimedAcrossSevenColumns() {
 		val today = LocalDate.of(2026, 12, 17) // Thursday; week is Sun Dec 13 .. Sat Dec 19
 		val text = """
+			* Monday holiday
+			<2026-12-14 Mon>
 			* Monday sync
 			<2026-12-14 Mon 10:00>
 			* Thursday demo
 			<2026-12-17 Thu 14:00>
 		""".trimIndent() + "\n"
 		val file = OrgFile.parse("cal.org", text, OrgSettings.STARTING)
-		val items = WidgetModel.weekItems(listOf("content://cal" to file), today, today)
-		val headers = items.filterIsInstance<WidgetListItem.DayHeader>()
-		val entries = items.filterIsInstance<WidgetListItem.EntryRow>()
-		assertEquals(7, headers.size)
-		assertEquals(LocalDate.of(2026, 12, 13), headers.first().date)
-		assertEquals(LocalDate.of(2026, 12, 19), headers.last().date)
-		assertEquals(1, headers.count { it.isToday })
-		assertEquals(today, headers.single { it.isToday }.date)
-		assertEquals(listOf("Monday sync", "Thursday demo"), entries.map { it.title })
+		val days = WidgetModel.weekDays(listOf("content://cal" to file), today, today)
+		assertEquals(7, days.size)
+		assertEquals(LocalDate.of(2026, 12, 13), days.first().date)
+		assertEquals(LocalDate.of(2026, 12, 19), days.last().date)
+		assertEquals(1, days.count { it.isToday })
+		assertEquals(today, days.single { it.isToday }.date)
+		val monday = days[1]
+		assertEquals(listOf("Monday holiday"), monday.untimed.map { it.title })
+		assertEquals(listOf("Monday sync"), monday.timed.map { it.title })
+		val thursday = days[4]
+		assertEquals(listOf("Thursday demo"), thursday.timed.map { it.title })
 	}
 
 	@Test
-	fun monthWeeksBuildSevenDayRowsWithSummaries() {
+	fun monthWeeksBuildSevenDayRowsWithTitles() {
 		val today = LocalDate.of(2026, 12, 17)
 		val text = """
 			* Event A
@@ -87,7 +91,6 @@ class WidgetModelTest {
 		val todayCell = weeks.flatten().single { it.date == today }
 		assertTrue(todayCell.inMonth)
 		assertTrue(todayCell.isToday)
-		assertEquals(2, todayCell.count)
-		assertEquals("Event A +1", todayCell.summary)
+		assertEquals(listOf("Event A", "Event B"), todayCell.titles)
 	}
 }

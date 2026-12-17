@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+	<shortcut
+		android:enabled="true"
+		android:icon="@drawable/ic_capture_icon"
+		android:shortcutId="capture"
+		android:shortcutLongLabel="@string/widget_capture_label"
+		android:shortcutShortLabel="@string/widget_capture_label">
+		<intent
+			android:action="com.rearman.orgpalm.action.WIDGET_CAPTURE"
+			android:targetClass="com.rearman.orgpalm.MainActivity"
+			android:targetPackage="com.rearman.orgpalm" />
+	</shortcut>
+</shortcuts>

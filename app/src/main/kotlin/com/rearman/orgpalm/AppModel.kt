@@ -271,7 +271,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	}
 
 	fun setTheme(theme: Theme) {
-		viewModelScope.launch { stores.setTheme(theme) }
+		viewModelScope.launch {
+			stores.setTheme(theme)
+			Widgets.refreshAllAsync(getApplication<Application>(), forceDisk = false)
+		}
 	}
 
 	fun saveFilters(filters: List<SavedFilter>) {

@@ -40,7 +40,7 @@ One home screen: a timeline that zooms through three levels, Day, Week, & Month.
 * **Week**: seven day columns on one hour grid. Its band holds a bar for each date range of more than one day, across the days it covers, & below the bars a list per day of its other untimed records, each list scrolled on its own.
 * **Month**: a grid of weeks, each day's items in bubbles; a tap on a day zooms to Day. A date range of more than one day shows as a bar across its days in each week.
 * **Bottom sheet**: the one form for capture & edit, built from Material pickers. Its fields follow the entry (section 3): title, state, priority, start (`SCHEDULED`), due (`DEADLINE`), tags as chips, body, & the file & heading that hold it; an entry edited as an event adds date, time span, repeat, & alarm. A drag up expands the sheet to full height for a long body.
-* **Home-screen widgets**: a 1×1 Capture button widget that opens the capture sheet directly, & a resizable Timeline widget w/ a persisted Day / Week / Month dropdown & date navigation; tapping a title, day, or entry opens the matching view or edit sheet in the app.
+* **Home-screen widgets & shortcut**: a Capture launcher shortcut icon (placeable on the home screen or dock via the Widgets drawer or app-icon long press) that opens the capture sheet directly, & a resizable Timeline widget following the app's theme w/ a persisted Day / Week / Month dropdown & date navigation; tapping a title, day, or entry opens the matching view or edit sheet in the app.
 
 Fit to org: close to Orgzly & beorg, w/ a fresher look. Stack: Jetpack Compose & Material 3 (AndroidX).
 

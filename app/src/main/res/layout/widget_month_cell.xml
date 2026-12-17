@@ -4,7 +4,6 @@
 	android:layout_width="0dp"
 	android:layout_height="match_parent"
 	android:layout_weight="1"
-	android:gravity="center_horizontal"
 	android:orientation="vertical"
 	android:padding="2dp">
 
@@ -13,16 +12,47 @@
 		android:layout_width="wrap_content"
 		android:layout_height="wrap_content"
 		android:paddingHorizontal="4dp"
-		android:textColor="@color/widget_on_surface"
+		android:textColor="@color/widget_on_surface_light"
 		android:textSize="11sp" />
 
 	<TextView
-		android:id="@+id/widget_cell_events"
+		android:id="@+id/widget_cell_bar_0"
 		android:layout_width="match_parent"
 		android:layout_height="wrap_content"
+		android:layout_marginTop="1dp"
 		android:ellipsize="end"
-		android:gravity="center_horizontal"
 		android:maxLines="1"
-		android:textColor="@color/widget_on_surface_variant"
-		android:textSize="10sp" />
+		android:paddingHorizontal="3dp"
+		android:textSize="10sp"
+		android:visibility="gone" />
+
+	<TextView
+		android:id="@+id/widget_cell_bar_1"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="1dp"
+		android:ellipsize="end"
+		android:maxLines="1"
+		android:paddingHorizontal="3dp"
+		android:textSize="10sp"
+		android:visibility="gone" />
+
+	<TextView
+		android:id="@+id/widget_cell_bar_2"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="1dp"
+		android:ellipsize="end"
+		android:maxLines="1"
+		android:paddingHorizontal="3dp"
+		android:textSize="10sp"
+		android:visibility="gone" />
+
+	<TextView
+		android:id="@+id/widget_cell_more"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:paddingHorizontal="2dp"
+		android:textSize="10sp"
+		android:visibility="gone" />
 </LinearLayout>

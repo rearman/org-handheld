@@ -22,18 +22,21 @@
 				<action android:name="android.intent.action.MAIN" />
 				<category android:name="android.intent.category.LAUNCHER" />
 			</intent-filter>
-		</activity>
-		<receiver
-			android:name=".CaptureWidgetProvider"
-			android:exported="true"
-			android:label="@string/widget_capture_label">
-			<intent-filter>
-				<action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-			</intent-filter>
 			<meta-data
-				android:name="android.appwidget.provider"
-				android:resource="@xml/widget_capture_info" />
-		</receiver>
+				android:name="android.app.shortcuts"
+				android:resource="@xml/shortcuts" />
+		</activity>
+		<activity
+			android:name=".CaptureShortcutActivity"
+			android:exported="true"
+			android:icon="@drawable/ic_capture_icon"
+			android:label="@string/widget_capture_label"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar">
+			<intent-filter>
+				<action android:name="android.intent.action.CREATE_SHORTCUT" />
+				<category android:name="android.intent.category.DEFAULT" />
+			</intent-filter>
+		</activity>
 		<receiver
 			android:name=".TimelineWidgetProvider"
 			android:exported="true"

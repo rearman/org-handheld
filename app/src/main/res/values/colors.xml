@@ -1,14 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-	<color name="widget_bg">#FFFAF8FC</color>
-	<color name="widget_surface_high">#FFEBE7F0</color>
-	<color name="widget_primary">#FF6750A4</color>
-	<color name="widget_on_primary">#FFFFFFFF</color>
-	<color name="widget_primary_container">#FFEADDFF</color>
-	<color name="widget_on_primary_container">#FF21005D</color>
-	<color name="widget_secondary_container">#FFE8DEF8</color>
-	<color name="widget_on_secondary_container">#FF1D192B</color>
-	<color name="widget_on_surface">#FF1C1B1F</color>
-	<color name="widget_on_surface_variant">#FF49454F</color>
-	<color name="widget_outline">#FFCAC4D0</color>
+	<color name="widget_bg_light">#FFFEF7FF</color>
+	<color name="widget_surface_low_light">#FFF7F2FA</color>
+	<color name="widget_surface_high_light">#FFECE6F0</color>
+	<color name="widget_primary_light">#FF6750A4</color>
+	<color name="widget_on_primary_light">#FFFFFFFF</color>
+	<color name="widget_primary_container_light">#FFEADDFF</color>
+	<color name="widget_on_primary_container_light">#FF21005D</color>
+	<color name="widget_secondary_container_light">#FFE8DEF8</color>
+	<color name="widget_on_secondary_container_light">#FF1D192B</color>
+	<color name="widget_on_surface_light">#FF1D1B20</color>
+	<color name="widget_on_surface_variant_light">#FF49454F</color>
+	<color name="widget_outline_light">#FFCAC4D0</color>
+
+	<color name="widget_bg_dark">#FF141218</color>
+	<color name="widget_surface_low_dark">#FF1D1B20</color>
+	<color name="widget_surface_high_dark">#FF2B2930</color>
+	<color name="widget_primary_dark">#FFD0BCFF</color>
+	<color name="widget_on_primary_dark">#FF381E72</color>
+	<color name="widget_primary_container_dark">#FF4F378B</color>
+	<color name="widget_on_primary_container_dark">#FFEADDFF</color>
+	<color name="widget_secondary_container_dark">#FF4A4458</color>
+	<color name="widget_on_secondary_container_dark">#FFE8DEF8</color>
+	<color name="widget_on_surface_dark">#FFE6E0E9</color>
+	<color name="widget_on_surface_variant_dark">#FFCAC4D0</color>
+	<color name="widget_outline_dark">#FF49454F</color>
 </resources>

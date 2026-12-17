@@ -9,12 +9,6 @@ import java.util.IdentityHashMap
 
 // Pure JVM-testable projection & date logic backing the resizable timeline home-screen widget.
 sealed interface WidgetListItem {
-	data class DayHeader(
-		val date: LocalDate,
-		val label: String,
-		val isToday: Boolean,
-	) : WidgetListItem
-
 	data class EntryRow(
 		val date: LocalDate,
 		val level: Level,
@@ -27,12 +21,19 @@ sealed interface WidgetListItem {
 	) : WidgetListItem
 }
 
+data class WidgetWeekDay(
+	val date: LocalDate,
+	val label: String,
+	val isToday: Boolean,
+	val untimed: List<WidgetListItem.EntryRow>,
+	val timed: List<WidgetListItem.EntryRow>,
+)
+
 data class WidgetMonthCell(
 	val date: LocalDate,
 	val inMonth: Boolean,
 	val isToday: Boolean,
-	val summary: String,
-	val count: Int,
+	val titles: List<String>,
 )
 
 object WidgetModel {
@@ -40,7 +41,7 @@ object WidgetModel {
 	private val TITLE_DAY = DateTimeFormatter.ofPattern("EEE, MMM d")
 	private val TITLE_SHORT = DateTimeFormatter.ofPattern("MMM d")
 	private val TITLE_MONTH = DateTimeFormatter.ofPattern("MMMM yyyy")
-	private val DAY_HEADER = DateTimeFormatter.ofPattern("EEE, MMM d")
+	private val DAY_SHORT = DateTimeFormatter.ofPattern("EEE d")
 	private val TIME = DateTimeFormatter.ofPattern("HH:mm")
 
 	fun parseLevel(raw: String?): Level =
@@ -66,18 +67,26 @@ object WidgetModel {
 		return day.rows.filter(::isCalendarRow).map { row -> toEntryRow(row, focus, Level.DAY, uriByFile) }
 	}
 
-	fun weekItems(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetListItem> {
+	fun weekDays(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<WidgetWeekDay> {
 		val uriByFile = uriMap(files)
 		val start = weekOf(focus)
 		val days = Agenda.days(files.map { it.second }, start, start.plusDays(6), today)
-		val out = ArrayList<WidgetListItem>()
-		for (day in days) {
-			out.add(WidgetListItem.DayHeader(day.date, DAY_HEADER.format(day.date), day.date == today))
+		return days.map { day ->
+			val untimed = ArrayList<WidgetListItem.EntryRow>()
+			val timed = ArrayList<WidgetListItem.EntryRow>()
 			for (row in day.rows) {
-				if (isCalendarRow(row)) out.add(toEntryRow(row, day.date, Level.WEEK, uriByFile))
+				if (!isCalendarRow(row)) continue
+				val item = toEntryRow(row, day.date, Level.WEEK, uriByFile)
+				if (item.timed) timed.add(item) else untimed.add(item)
 			}
+			WidgetWeekDay(
+				date = day.date,
+				label = DAY_SHORT.format(day.date),
+				isToday = day.date == today,
+				untimed = untimed,
+				timed = timed,
+			)
 		}
-		return out
 	}
 
 	fun monthWeeks(files: List<Pair<String, OrgFile>>, focus: LocalDate, today: LocalDate): List<List<WidgetMonthCell>> {
@@ -88,17 +97,11 @@ object WidgetModel {
 		val month = first.monthValue
 		return days.map { day ->
 			val rows = day.rows.filter(::isCalendarRow)
-			val summary = when (rows.size) {
-				0 -> ""
-				1 -> rows[0].title
-				else -> "${rows[0].title} +${rows.size - 1}"
-			}
 			WidgetMonthCell(
 				date = day.date,
 				inMonth = day.date.monthValue == month,
 				isToday = day.date == today,
-				summary = summary,
-				count = rows.size,
+				titles = rows.map { it.title },
 			)
 		}.chunked(7)
 	}
