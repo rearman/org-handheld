@@ -196,7 +196,7 @@ fun EntrySheet(model: AppModel, draft: SheetDraft, onClose: () -> Unit) {
 		}
 	}
 
-	ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState()) {
+	ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
 		val form = draft.form
 		Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
 			Column(
