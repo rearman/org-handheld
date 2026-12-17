@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="widget_capture_label">Capture</string>
+	<string name="widget_capture_description">Quickly capture a new org entry</string>
+	<string name="widget_timeline_label">Timeline</string>
+	<string name="widget_timeline_description">Resizable Day, Week, or Month calendar view</string>
+</resources>

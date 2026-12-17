@@ -29,7 +29,8 @@ org-palm (repo & APK name `org-handheld`) is an Android front end for any org fi
 	* `Sheet.kt` — edit & capture bottom sheet w/ place picker
 	* `Outline.kt` — outline browser
 	* `SettingsScreen.kt` — settings, folder management, capture target, & theme screen
-	* Unit tests (`AgendaTest`, `AlarmsTest`, `CalendarLayoutTest`, `FiltersTest`, `SettingsCodecTest`, `WalkTest`) run on the JVM w/ JUnit 4.
+	* `WidgetModel.kt`, `Widgets.kt` — pure widget projection logic & home-screen Capture / resizable Timeline widgets (`CaptureWidgetProvider`, `TimelineWidgetProvider`, `TimelineWidgetService`)
+	* Unit tests (`AgendaTest`, `AlarmsTest`, `CalendarLayoutTest`, `FiltersTest`, `SettingsCodecTest`, `WalkTest`, `WidgetModelTest`) run on the JVM w/ JUnit 4.
 
 ## Building & testing
 

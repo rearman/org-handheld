@@ -1,6 +1,7 @@
 package com.rearman.orgpalm
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -84,6 +85,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -98,8 +100,21 @@ import java.util.IdentityHashMap
 class MainActivity : ComponentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
+		if (savedInstanceState == null) handleWidgetIntent(intent)
 		enableEdgeToEdge()
 		setContent { OrgPalmTheme { App() } }
+	}
+
+	override fun onNewIntent(intent: Intent) {
+		super.onNewIntent(intent)
+		setIntent(intent)
+		handleWidgetIntent(intent)
+	}
+
+	private fun handleWidgetIntent(intent: Intent?) {
+		WidgetActions.parse(intent)?.let { action ->
+			ViewModelProvider(this)[AppModel::class.java].requestAction(action)
+		}
 	}
 }
 
@@ -155,6 +170,8 @@ private fun App(model: AppModel = viewModel()) {
 	val filters = filtersState ?: Filters.STARTING
 	val today by model.today.collectAsStateWithLifecycle()
 	val sheetDraft by model.sheetDraft.collectAsStateWithLifecycle()
+	val walked by model.walked.collectAsStateWithLifecycle()
+	val pendingAction by model.pendingAction.collectAsStateWithLifecycle()
 
 	var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Timeline(Level.DAY)) }
 	val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Route>() }
@@ -194,6 +211,44 @@ private fun App(model: AppModel = viewModel()) {
 
 	// On start & on each return to the front.
 	LifecycleEventEffect(Lifecycle.Event.ON_START) { model.walk() }
+
+	// Consume widget deep-link actions once folders (and files, for capture/entry) are loaded.
+	LaunchedEffect(pendingAction, foldersState, walked) {
+		val action = pendingAction ?: return@LaunchedEffect
+		val currentFolders = foldersState ?: return@LaunchedEffect
+		if (currentFolders.isEmpty()) {
+			model.clearAction()
+			return@LaunchedEffect
+		}
+		when (action) {
+			is AppAction.OpenTimeline -> {
+				focus = action.date
+				route = Route.Timeline(action.level)
+				reveal = null
+				model.closeSheet()
+				model.clearAction()
+			}
+			AppAction.Capture -> {
+				if (!walked) return@LaunchedEffect
+				model.openCapture()
+				model.clearAction()
+			}
+			is AppAction.OpenEntry -> {
+				focus = action.date
+				route = Route.Timeline(action.level)
+				reveal = null
+				if (!walked) return@LaunchedEffect
+				val item = model.loaded.value.firstOrNull { it.uri.toString() == action.uri }
+				val entry = item?.file?.entries?.firstOrNull {
+					it.anchor.lineIndex == action.lineIndex && it.anchor.headingLine == action.headingLine
+				} ?: item?.file?.entries?.firstOrNull { it.anchor.headingLine == action.headingLine }
+				if (item != null && entry != null) {
+					model.openEdit(Place(item.uri, item.file, entry))
+				}
+				model.clearAction()
+			}
+		}
+	}
 
 	val folders = foldersState
 	if (folders == null) {

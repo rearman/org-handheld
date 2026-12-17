@@ -80,6 +80,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	private val loadedFlow = MutableStateFlow<List<Loaded>>(emptyList())
 	val loaded: StateFlow<List<Loaded>> = loadedFlow
 
+	private val walkedFlow = MutableStateFlow(false)
+	val walked: StateFlow<Boolean> = walkedFlow
+
+	// Pending deep-link action from a home-screen widget, consumed once folders & files are ready.
+	private val pendingActionFlow = MutableStateFlow<AppAction?>(null)
+	val pendingAction: StateFlow<AppAction?> = pendingActionFlow
+
+	fun requestAction(action: AppAction) {
+		pendingActionFlow.value = action
+	}
+
+	fun clearAction() {
+		pendingActionFlow.value = null
+	}
+
 	// The message of the last walk that failed, e.g. on a folder whose permission was revoked.
 	private val errorFlow = MutableStateFlow<String?>(null)
 	val error: StateFlow<String?> = errorFlow
@@ -169,10 +184,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 				cache.apply(found, emptyMap())
 			}
 			publishLoaded()
+			walkedFlow.value = true
 			errorFlow.value = errors.takeIf { it.isNotEmpty() }?.joinToString("\n")
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Exception) {
+			walkedFlow.value = true
 			errorFlow.value = e.message ?: e.toString()
 		}
 	}
@@ -368,8 +385,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 	private fun publishLoaded() {
 		val updated = cache.files.map { (uri, file) -> Loaded(uri, file) }
 		loadedFlow.value = updated
+		val app = getApplication<Application>()
+		Widgets.onFilesUpdated(app, updated)
 		viewModelScope.launch(Dispatchers.IO) {
-			Alarms.schedule(getApplication<Application>(), updated)
+			Alarms.schedule(app, updated)
 		}
 	}
 

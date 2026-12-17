@@ -436,7 +436,7 @@ class AlarmReceiver : BroadcastReceiver() {
 	}
 }
 
-// Sets the alarms again after a reboot, app update, time/timezone change, or exact-alarm grant.
+// Sets the alarms & refreshes home-screen widgets after a reboot, app update, time/timezone change, or exact-alarm grant.
 class BootReceiver : BroadcastReceiver() {
 	override fun onReceive(context: Context, intent: Intent) {
 		when (intent.action) {
@@ -445,7 +445,10 @@ class BootReceiver : BroadcastReceiver() {
 			Intent.ACTION_TIMEZONE_CHANGED,
 			Intent.ACTION_TIME_CHANGED,
 			AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
-			-> Alarms.rescheduleAsync(this, context, cachedFirst = true)
+			-> {
+				Alarms.rescheduleAsync(this, context, cachedFirst = true)
+				Widgets.refreshAllAsync(context, forceDisk = true)
+			}
 		}
 	}
 }
